@@ -3,15 +3,14 @@
 import argparse
 import json
 from pathlib import Path
+from shutil import copyfile
 
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
-import riley
 from numpy.typing import NDArray
 from PIL import Image
 from pyvale import calib, dic
-from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "finitestar"
@@ -45,38 +44,6 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--subset-size", type=int, default=SUBSET_SIZE)
     parser.add_argument("--map-step", type=int, default=MAP_STEP)
     parser.add_argument("--threads", type=int, default=THREADS)
-
-
-def load_calibration(folder: Path, filename: str, *, rotated: bool) -> calib.Calib:
-    """Convert a Riley OpenGL pair to Pyvale's OpenCV camera-0 frame."""
-    face, off = riley.load_stereo_pair(str(folder), filename)
-    world_to_camera = [
-        AXIS_FLIP[:, None] * Rotation.from_euler("ZYX", cam.rot_world).as_matrix().T
-        for cam in (face, off)
-    ]
-    frame0, frame1 = world_to_camera
-    relative_rotation = frame1 @ frame0.T
-    translation = frame1 @ (np.asarray(face.pos_world) - off.pos_world)
-    intrinsics = []
-    for cam in (face, off):
-        fx, fy = cam.focal_length / np.asarray(cam.pixels_size)
-        # Riley uses pixel-edge coordinates and Pyvale indexes pixel centres at integers.
-        cx, cy = (np.asarray(cam.pixels_num) - 1) / 2
-        if cam.distort_model:
-            raise ValueError("Expected an undistorted finite-star camera")
-        if rotated:
-            fx, fy = fy, fx
-            cx, cy = cy, cam.pixels_num[0] - 1 - cx
-        intrinsics.append(calib.CamIntrinsics(fx, fy, 0.0, cx, cy, np.zeros(5)))
-    if rotated:
-        relative_rotation = ROTATE_CAMERA @ relative_rotation @ ROTATE_CAMERA.T
-        translation = ROTATE_CAMERA @ translation
-    return calib.Calib(
-        intrinsics[0],
-        intrinsics[1],
-        translation * METRES_TO_MM,
-        Rotation.from_matrix(relative_rotation).as_euler("xyz", degrees=True),
-    )
 
 
 def rotate_image(path: Path) -> NDArray[np.uint8]:
@@ -322,9 +289,11 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     stereo = pair is not None
     rotated = pair in ("above", "below")
     if stereo:
-        calibration = load_calibration(
-            folder, acquisition["stereo_files"][pair], rotated=rotated
-        )
+        calibration_files = acquisition.get("pyvale_correlation_calibration_files")
+        if calibration_files is None:
+            raise ValueError(f"Regenerate the renderer's OpenCV calibration for {tag}")
+        calibration_path = folder / calibration_files[pair]
+        calibration = calib.loadtxt(calibration_path)
         camera_index = next(
             cam["index"] for cam in acquisition["cameras"] if cam["label"] == pair
         )
@@ -338,7 +307,7 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     output.mkdir(parents=True, exist_ok=True)
     print(f"{tag} {mode}", flush=True)
     if stereo:
-        calib.savetxt(calibration, output / "pyvale_calibration.csv")
+        copyfile(calibration_path, output / "pyvale_calibration.csv")
 
     stats = {
         "components": labels,

@@ -1,6 +1,7 @@
 """Render finite-star datasets with five Riley cameras and four stereo pairs."""
 
 import argparse
+import csv
 import json
 from dataclasses import replace
 from math import cos, radians, sin, tan
@@ -10,6 +11,8 @@ from time import perf_counter
 import numpy as np
 import riley
 from numpy.typing import NDArray
+from pyvale import calib
+from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "finitestar"
@@ -26,12 +29,14 @@ SPECKLE_COVERAGE = 0.5
 SPECKLE_SEED = 42
 SPECKLE_RADIUS_JITTER_FRACTION = 0.15
 PSF_SIGMA_PIXELS = 0.5
-PSF_SUPPORT_RADIUS_PIXELS = 4.0*PSF_SIGMA_PIXELS
+PSF_SUPPORT_RADIUS_PIXELS = 4.0 * PSF_SIGMA_PIXELS
 SUB_SAMPLE = 8
 THREADS = 8
 
 CAMERA_LABELS = ("face_on", "left", "right", "above", "below")
 STEREO_FILE_PATTERN = "stereo_data_face_on_{label}.csv"
+METRES_TO_MM = 1000.0
+ROTATE_CAMERA = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
 
 
 def create_cameras(
@@ -125,6 +130,105 @@ def create_cameras(
     return tuple(cameras)
 
 
+def read_camera_csv(path: Path) -> dict[str, str]:
+    with path.open(encoding="utf-8", newline="") as source:
+        return dict(csv.reader(source))
+
+
+def save_calibrations(
+    output: Path, cameras: tuple[riley.Camera, ...]
+) -> dict[str, str | dict[str, str]]:
+    """Save Riley OpenCV setups and calibration files in Pyvale's native schema."""
+    stereo_files = {}
+    pyvale_files = {}
+    correlation_files = {}
+    for label, camera in zip(CAMERA_LABELS[1:], cameras[1:]):
+        filename = STEREO_FILE_PATTERN.format(label=label)
+        riley.save_stereo_pair(
+            str(output),
+            filename,
+            replace(cameras[0], coord_sys=riley.CameraCoordSys.opencv),
+            replace(camera, coord_sys=riley.CameraCoordSys.opencv),
+        )
+        stereo_files[label] = filename
+        pair = read_camera_csv(output / filename)
+        camera_rows = [
+            read_camera_csv(output / pair[key]) for key in ("cam0_file", "cam1_file")
+        ]
+        if any(row["coord_sys"] != "opencv" for row in camera_rows):
+            raise ValueError(f"Riley did not export OpenCV cameras for {filename}")
+
+        rotations = [
+            Rotation.from_euler(
+                "xyz",
+                [
+                    float(row[f"rot_{angle}_deg"])
+                    for angle in ("gamma_x", "beta_y", "alpha_z")
+                ],
+                degrees=True,
+            ).as_matrix()
+            for row in camera_rows
+        ]
+        translation0, translation1 = [
+            np.array([float(row[f"pos_{axis}_m"]) for axis in "xyz"])
+            for row in camera_rows
+        ]
+        relative = rotations[1] @ rotations[0].T
+        translation = (translation1 - relative @ translation0) * METRES_TO_MM
+        intrinsics = []
+        for row in camera_rows:
+            intrinsics.append(
+                calib.CamIntrinsics(
+                    fx=float(row["fx_px"]),
+                    fy=float(row["fy_px"]),
+                    fs=0.0,
+                    # Riley measures from the pixel edge, Pyvale from pixel zero's centre.
+                    cx=float(row["cx_px"]) - 0.5,
+                    cy=float(row["cy_px"]) - 0.5,
+                    distortion=np.array(
+                        [float(row[key]) for key in ("k1", "k2", "p1", "p2", "k3")]
+                    ),
+                )
+            )
+        native = calib.Calib(
+            *intrinsics,
+            translation,
+            Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
+        )
+        pyvale_name = f"pyvale_calibration_face_on_{label}.csv"
+        calib.savetxt(native, output / pyvale_name)
+        pyvale_files[label] = correlation_files[label] = pyvale_name
+
+        if label in ("above", "below"):
+            # Pyvale correlates the vertical pairs after rotating both images CCW.
+            rotated = []
+            for intr, row in zip(intrinsics, camera_rows):
+                rotated.append(
+                    replace(
+                        intr,
+                        fx=intr.fy,
+                        fy=intr.fx,
+                        cx=intr.cy,
+                        cy=int(row["pixels_x"]) - 1 - intr.cx,
+                    )
+                )
+            relative = ROTATE_CAMERA @ relative @ ROTATE_CAMERA.T
+            correlation = calib.Calib(
+                *rotated,
+                ROTATE_CAMERA @ translation,
+                Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
+            )
+            pyvale_name = f"pyvale_calibration_face_on_{label}_ccw90.csv"
+            calib.savetxt(correlation, output / pyvale_name)
+            correlation_files[label] = pyvale_name
+    return {
+        "stereo_convention": "OpenCV",
+        "stereo_files": stereo_files,
+        "pyvale_calibration_files": pyvale_files,
+        "pyvale_correlation_calibration_files": correlation_files,
+    }
+
+
 def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
     """Render both displacement frames and export four face-on stereo setups."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
@@ -173,21 +277,12 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
     print(f"Rendering {dataset.name}", flush=True)
     riley.raster(mesh, cameras, config, out_dir=str(output))
 
-    for label, camera in zip(CAMERA_LABELS[1:], cameras[1:]):
-        # Riley uses the stereo_data suffix to name each pair's camera files.
-        riley.save_stereo_pair(
-            str(output), STEREO_FILE_PATTERN.format(label=label), cameras[0], camera
-        )
     acquisition = {
         "dataset": dataset.name,
         "image_pattern": "cam{camera}_frame{frame}.tiff",
         "frames": {"0": "reference", "1": "deformed"},
         "stereo_angle_degrees": STEREO_ANGLE_DEGREES,
-        "stereo_convention": "Riley OpenGL",
-        "stereo_files": {
-            label: STEREO_FILE_PATTERN.format(label=label)
-            for label in CAMERA_LABELS[1:]
-        },
+        **save_calibrations(output, cameras),
         "speckle": {
             "pattern": "disk",
             "face_on_diameter_pixels": SPECKLE_DIAMETER_PIXELS,
