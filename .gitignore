@@ -241,3 +241,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated finite-star benchmark datasets and analysis
+/data/finitestar/data/
+/data/finitestar/fs3d_*/
+/data/finitestar/vis/

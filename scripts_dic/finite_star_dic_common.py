@@ -1,0 +1,399 @@
+"""Pyvale correlation, ground truth and plots shared by the finite-star scripts."""
+
+import argparse
+import json
+from pathlib import Path
+
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import riley
+from numpy.typing import NDArray
+from PIL import Image
+from pyvale import calib, dic
+from scipy.spatial.transform import Rotation
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = ROOT / "data" / "finitestar"
+OUT_DIR = ROOT / "out"
+PAIRS = ("left", "right", "above", "below")
+ROI_BORDER = 50
+SUBSET_SIZE = 17
+MAP_STEP = 5
+THREADS = 4
+TEMPORAL_SEARCH = 10
+STEREO_SEARCH = 200
+EPIPOLAR_SEARCH = 400
+METRES_TO_MM = 1000.0
+# Transform between the face-on OpenCV axes and the Riley world axes.
+AXIS_FLIP = np.array([1.0, -1.0, -1.0])
+ROTATE_CAMERA = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
+FloatArray = NDArray[np.float64]
+
+
+def load_case(tag: str) -> tuple[Path, dict, dict]:
+    """Find rendered images and their ground-truth metadata."""
+    if not tag.startswith("fs3d_") or Path(tag).name != tag:
+        raise ValueError(f"Invalid finite-star case tag {tag!r}")
+    folder = OUT_DIR / tag
+    metadata = json.loads((DATA_DIR / tag / "metadata.json").read_text())
+    acquisition = json.loads((folder / "acquisition.json").read_text())
+    return folder, metadata, acquisition
+
+
+def add_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--subset-size", type=int, default=SUBSET_SIZE)
+    parser.add_argument("--map-step", type=int, default=MAP_STEP)
+    parser.add_argument("--threads", type=int, default=THREADS)
+
+
+def load_calibration(folder: Path, filename: str, *, rotated: bool) -> calib.Calib:
+    """Convert a Riley OpenGL pair to Pyvale's OpenCV camera-0 frame."""
+    face, off = riley.load_stereo_pair(str(folder), filename)
+    world_to_camera = [
+        AXIS_FLIP[:, None] * Rotation.from_euler("ZYX", cam.rot_world).as_matrix().T
+        for cam in (face, off)
+    ]
+    frame0, frame1 = world_to_camera
+    relative_rotation = frame1 @ frame0.T
+    translation = frame1 @ (np.asarray(face.pos_world) - off.pos_world)
+    intrinsics = []
+    for cam in (face, off):
+        fx, fy = cam.focal_length / np.asarray(cam.pixels_size)
+        # Riley uses pixel-edge coordinates and Pyvale indexes pixel centres at integers.
+        cx, cy = (np.asarray(cam.pixels_num) - 1) / 2
+        if cam.distort_model:
+            raise ValueError("Expected an undistorted finite-star camera")
+        if rotated:
+            fx, fy = fy, fx
+            cx, cy = cy, cam.pixels_num[0] - 1 - cx
+        intrinsics.append(calib.CamIntrinsics(fx, fy, 0.0, cx, cy, np.zeros(5)))
+    if rotated:
+        relative_rotation = ROTATE_CAMERA @ relative_rotation @ ROTATE_CAMERA.T
+        translation = ROTATE_CAMERA @ translation
+    return calib.Calib(
+        intrinsics[0],
+        intrinsics[1],
+        translation * METRES_TO_MM,
+        Rotation.from_matrix(relative_rotation).as_euler("xyz", degrees=True),
+    )
+
+
+def rotate_image(path: Path) -> NDArray[np.uint8]:
+    """Read a TIFF and rotate it 90 degrees counterclockwise for correlation."""
+    with Image.open(path) as image:
+        return np.ascontiguousarray(np.rot90(np.asarray(image)))
+
+
+def calculate_expected(
+    x: FloatArray, y: FloatArray, metadata: dict, face_depth: float, *, stereo: bool
+) -> FloatArray:
+    """Evaluate the analytical field at the reference subset centres."""
+    bounds = np.asarray(metadata["roi_bounds"])
+    pitch = metadata["pixel_pitch"]
+    world_x = bounds[0, 0] + (x + 0.5) * pitch
+    world_y = bounds[1, 1] - (y + 0.5) * pitch
+    wavelength = np.interp(world_x, bounds[0], metadata["wavelength_pixels"]) * pitch
+    phase = 2 * np.pi * (world_y - bounds[1].mean()) / wavelength
+    amplitudes = np.asarray(metadata["amplitudes_pixels"])[:, None, None]
+    phases = np.deg2rad(metadata["phases_degrees"])[:, None, None]
+    expected = amplitudes * np.cos(phase + phases)
+    if stereo:
+        return expected
+
+    # Project the displaced surface onto camera 0, including perspective from Z.
+    # Exact ROI framing gives one nominal object-space pitch per reference pixel.
+    offset_px = (
+        np.stack((world_x - bounds[0].mean(), bounds[1].mean() - world_y)) / pitch
+    )
+    depth_change = pitch * expected[2]
+    planar = expected[:2] * AXIS_FLIP[:2, None, None]
+    return (face_depth * planar + depth_change * offset_px) / (
+        face_depth - depth_change
+    )
+
+
+def correlate(
+    folder: Path,
+    output: Path,
+    pixels: tuple[int, int],
+    args: argparse.Namespace,
+    calibration: calib.Calib | None,
+    camera_index: int,
+    *,
+    line: bool,
+    rotated: bool,
+) -> dic.Results:
+    """Correlate a rectangular grid or the central horizontal row at unit step."""
+    reference = folder / "cam0_frame0.tiff"
+    deformed = folder / "cam0_frame1.tiff"
+    roi = dic.RegionOfInterest(reference)
+    width, height = pixels
+    radius = args.subset_size // 2
+    edge = max(radius + 2, min(ROI_BORDER, min(pixels) // 5))
+    centre = height // 2
+    vertical_start = centre - radius if line else edge
+    vertical_size = args.subset_size if line else height - 2 * edge
+    horizontal_size = width - 2 * edge
+    if min(horizontal_size, vertical_size) < args.subset_size:
+        raise ValueError("Subset size is too large for the finite-star ROI")
+    roi.rect_region(edge, vertical_start, horizontal_size, vertical_size)
+    seed_x = width // 2 if calibration is not None else int(width * 0.8)
+    seed = [seed_x, centre]
+    options = {
+        "roi_mask": roi.mask,
+        "seed": seed,
+        "subset_size": args.subset_size,
+        "subset_step": 1 if line else args.map_step,
+        "num_threads": args.threads,
+        "output_basepath": output,
+        "output_prefix": "centreline_dic_results_" if line else "field_dic_results_",
+        "layout": "MATRIX",
+        "image_filter_kernel": 1,
+        "print_level": 0,
+    }
+    if calibration is None:
+        return dic.calculate_2d(
+            reference, deformed, max_displacement=TEMPORAL_SEARCH, **options
+        )
+    references = [reference, folder / f"cam{camera_index}_frame0.tiff"]
+    deformed_images = [deformed, folder / f"cam{camera_index}_frame1.tiff"]
+    if rotated:
+        # Pyvale's FFT seed rotates the secondary epipolar strip but retains the
+        # reference patch axes. Align the vertical baselines with image X.
+        options["seed"] = [centre, width - 1 - seed_x]
+        options["roi_mask"] = np.ascontiguousarray(np.rot90(roi.mask))
+        references = [rotate_image(path) for path in references]
+        deformed_images = [rotate_image(path) for path in deformed_images]
+    return dic.calculate_3d(
+        references,
+        deformed_images,
+        calibration=calibration,
+        max_displacement=STEREO_SEARCH,
+        epi_search_distance=EPIPOLAR_SEARCH,
+        **options,
+    )
+
+
+def recover(
+    result: dic.Results, pitch: float, *, stereo: bool, rotated: bool
+) -> tuple[FloatArray, NDArray[np.bool_]]:
+    """Recover final-frame displacement and select valid correlations."""
+    valid = result.converged[-1].copy()
+    if stereo:
+        values = result.stereo
+        valid &= values.converged[0] & values.converged[-1]
+        valid &= np.isfinite(values.cost[0]) & np.isfinite(values.cost[-1])
+        recovered = np.stack((values.u_mm[-1], values.v_mm[-1], values.w_mm[-1]))
+        if rotated:
+            recovered = np.einsum("ij,jyx->iyx", ROTATE_CAMERA.T, recovered)
+        recovered *= AXIS_FLIP[:, None, None] / (pitch * METRES_TO_MM)
+    else:
+        recovered = np.stack((result.u_px[-1], result.v_px[-1]))
+    valid &= np.all(np.isfinite(recovered), axis=0)
+    recovered[:, ~valid] = np.nan
+    return recovered, valid
+
+
+def save_maps(
+    path: Path,
+    x: FloatArray,
+    y: FloatArray,
+    expected: FloatArray,
+    recovered: FloatArray,
+    labels: tuple[str, ...],
+) -> None:
+    """Plot analytical, recovered and signed residual fields at subset centres."""
+    residual = recovered - expected
+    map_limit = max(
+        np.max(np.abs(expected)), np.max(np.abs(recovered[np.isfinite(recovered)]))
+    )
+    residual_limit = np.max(np.abs(residual[np.isfinite(residual)]))
+    fig, axes = plt.subplots(
+        len(labels),
+        3,
+        figsize=(18, 2.6 * len(labels)),
+        layout="constrained",
+        sharex=True,
+        sharey=True,
+    )
+    for row, label in enumerate(labels):
+        for col, (title, values, limit) in enumerate(
+            (
+                ("Expected", expected, map_limit),
+                ("DIC recovered", recovered, map_limit),
+                ("Residual (DIC − expected)", residual, residual_limit),
+            )
+        ):
+            axis = axes[row, col]
+            image = axis.pcolormesh(
+                x,
+                y,
+                values[row],
+                shading="nearest",
+                cmap="RdBu_r",
+                vmin=-(limit or 1e-6),
+                vmax=limit or 1e-6,
+                rasterized=True,
+            )
+            if row == 0:
+                axis.set_title(title)
+            if col == 0:
+                axis.set_ylabel(f"{label}\nImage Y (px)")
+            if row == len(labels) - 1:
+                axis.set_xlabel("Image X (px)")
+            fig.colorbar(image, ax=axis, label="Displacement (px)")
+    axes[0, 0].invert_yaxis()
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def save_centreline(
+    path: Path,
+    x: FloatArray,
+    row: int,
+    expected: FloatArray,
+    recovered: FloatArray,
+    labels: tuple[str, ...],
+    amplitudes: FloatArray | None,
+) -> None:
+    """Plot the central horizontal displacement signal at unit pixel spacing."""
+    fig, axes = plt.subplots(
+        len(labels),
+        1,
+        figsize=(13, 2.6 * len(labels)),
+        sharex=True,
+        layout="constrained",
+    )
+    fig.suptitle(f"Central horizontal slice · image row {row}")
+    for idx, (axis, label) in enumerate(zip(axes, labels)):
+        axis.plot(x, expected[idx], "--", color="tab:red", label="Expected", lw=1.3)
+        axis.plot(x, recovered[idx], color="tab:blue", label="DIC", lw=0.9)
+        if amplitudes is not None and amplitudes[idx]:
+            amp = abs(amplitudes[idx])
+            axis.axhline(amp, color="0.5", ls=":", lw=0.8)
+            axis.axhline(-amp, color="0.5", ls=":", lw=0.8)
+        axis.set_ylabel(f"{label} (px)")
+        axis.grid(alpha=0.25)
+    axes[0].legend(loc="upper right")
+    axes[-1].set_xlabel("Subset X location (px)")
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def save_centreline_residual(
+    path: Path,
+    x: FloatArray,
+    row: int,
+    residual: FloatArray,
+    labels: tuple[str, ...],
+) -> None:
+    """Plot DIC minus expected displacement along the central image row."""
+    fig, axes = plt.subplots(
+        len(labels),
+        1,
+        figsize=(13, 2.6 * len(labels)),
+        sharex=True,
+        layout="constrained",
+    )
+    fig.suptitle(f"Centreline residual (DIC − expected) · image row {row}")
+    for axis, label, values in zip(axes, labels, residual):
+        axis.axhline(0, color="0.5", ls="--", lw=0.8)
+        axis.plot(x, values, color="tab:blue", lw=0.9)
+        axis.set_ylabel(f"{label} residual (px)")
+        axis.grid(alpha=0.25)
+    axes[-1].set_xlabel("Subset X location (px)")
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None:
+    """Run one case in 2D or for one selected stereo pair."""
+    if args.subset_size < 5 or args.subset_size % 2 == 0:
+        raise ValueError("Use an odd subset size of at least five pixels")
+    if min(args.map_step, args.threads) < 1:
+        raise ValueError("Map step and thread count must be positive")
+    matplotlib.use("Agg")
+    folder, metadata, acquisition = load_case(tag)
+    pixels = tuple(metadata["roi_pixels"])
+    face_depth = next(
+        cam["position"][2] for cam in acquisition["cameras"] if cam["index"] == 0
+    )
+    stereo = pair is not None
+    rotated = pair in ("above", "below")
+    if stereo:
+        calibration = load_calibration(
+            folder, acquisition["stereo_files"][pair], rotated=rotated
+        )
+        camera_index = next(
+            cam["index"] for cam in acquisition["cameras"] if cam["label"] == pair
+        )
+        labels = ("World X", "World Y", "World Z")
+    else:
+        calibration = None
+        camera_index = 0
+        labels = ("Image U", "Image V")
+    mode = "2d" if pair is None else f"stereo_{pair}"
+    output = folder / f"dic_{mode}_subset{args.subset_size}_step{args.map_step}"
+    output.mkdir(parents=True, exist_ok=True)
+    print(f"{tag} {mode}", flush=True)
+    if stereo:
+        calib.savetxt(calibration, output / "pyvale_calibration.csv")
+
+    stats = {
+        "components": labels,
+        "correlation_image_rotation_ccw_degrees": 90 if rotated else 0,
+    }
+    for line in (False, True):
+        kind = "centreline" if line else "field"
+        result = correlate(
+            folder,
+            output,
+            pixels,
+            args,
+            calibration,
+            camera_index,
+            line=line,
+            rotated=rotated,
+        )
+        x, y = result.ss_x, result.ss_y
+        recovered, valid = recover(
+            result, metadata["pixel_pitch"], stereo=stereo, rotated=rotated
+        )
+        if rotated:
+            x, y = pixels[0] - 1 - np.rot90(y, -1), np.rot90(x, -1)
+            recovered = np.rot90(recovered, -1, axes=(1, 2))
+            valid = np.rot90(valid, -1)
+        expected = calculate_expected(x, y, metadata, face_depth, stereo=stereo)
+        if not np.any(valid):
+            raise RuntimeError(f"No valid {kind} correlations for {tag} {mode}")
+        residual = recovered - expected
+        stats[kind] = {
+            "valid_subsets": int(valid.sum()),
+            "total_subsets": valid.size,
+            "rmse_px": np.sqrt(np.mean(residual[:, valid] ** 2, axis=1)).tolist(),
+        }
+        if line:
+            if x.shape[0] != 1 or y[0, 0] != pixels[1] // 2:
+                raise RuntimeError("Pyvale did not return the requested central row")
+            amplitudes = np.asarray(metadata["amplitudes_pixels"])
+            save_centreline(
+                output / "centreline.png",
+                x[0],
+                int(y[0, 0]),
+                expected[:, 0],
+                recovered[:, 0],
+                labels,
+                amplitudes if stereo or not amplitudes[2] else None,
+            )
+            save_centreline_residual(
+                output / "centreline_residual.png",
+                x[0],
+                int(y[0, 0]),
+                residual[:, 0],
+                labels,
+            )
+        else:
+            save_maps(output / "fields.png", x, y, expected, recovered, labels)
+    (output / "comparison.json").write_text(json.dumps(stats, indent=2) + "\n")
+    print(f"Saved {output}", flush=True)
