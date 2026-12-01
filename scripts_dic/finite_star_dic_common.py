@@ -10,11 +10,15 @@ import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 from pyvale import calib, dic
+from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "finitestar"
 OUT_DIR = ROOT / "out"
 PAIRS = ("left", "right", "above", "below")
+SYMMETRIC_PAIR = "symmetric"
+SYMMETRIC_ACQUISITION = "acquisition_symmetric.json"
+ALL_PAIRS = (*PAIRS, SYMMETRIC_PAIR)
 ROI_BORDER = 50
 SUBSET_SIZE = 17
 MAP_STEP = 1
@@ -51,14 +55,45 @@ def rotate_image(path: Path) -> NDArray[np.uint8]:
         return np.ascontiguousarray(np.rot90(np.asarray(image)))
 
 
+def stereo_acquisition(folder: Path, acquisition: dict, pair: str) -> tuple[dict, str]:
+    """Select the image and calibration metadata for a stereo pair."""
+    if pair == SYMMETRIC_PAIR:
+        path = folder / SYMMETRIC_ACQUISITION
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Run scripts_render/render_symmetric_stereo.py for {folder.name}"
+            )
+        return json.loads(path.read_text()), "right"
+    return acquisition, pair
+
+
+def world_rays(
+    x: FloatArray, y: FloatArray, intrinsics: calib.CamIntrinsics, camera: dict
+) -> FloatArray:
+    """Return world ray directions at zero-based image pixel centres."""
+    horizontal = (x - intrinsics.cx) / intrinsics.fx
+    vertical = (intrinsics.cy - y) / intrinsics.fy
+    local = np.stack(np.broadcast_arrays(horizontal, vertical, -1.0), axis=-1)
+    basis = Rotation.from_euler("ZYX", camera["rotation_zyx_radians"]).as_matrix()
+    return local @ basis.T
+
+
 def calculate_expected(
-    x: FloatArray, y: FloatArray, metadata: dict, face_depth: float, *, stereo: bool
+    x: FloatArray,
+    y: FloatArray,
+    metadata: dict,
+    face_depth: float,
+    *,
+    stereo: bool,
+    world_xy: tuple[FloatArray, FloatArray] | None = None,
 ) -> FloatArray:
     """Evaluate the analytical field at the reference subset centres."""
     bounds = np.asarray(metadata["roi_bounds"])
     pitch = metadata["pixel_pitch"]
     world_x = bounds[0, 0] + (x + 0.5) * pitch
     world_y = bounds[1, 1] - (y + 0.5) * pitch
+    if world_xy is not None:
+        world_x, world_y = world_xy
     wavelength = np.interp(world_x, bounds[0], metadata["wavelength_pixels"]) * pitch
     phase = 2 * np.pi * (world_y - bounds[1].mean()) / wavelength
     amplitudes = np.asarray(metadata["amplitudes_pixels"])[:, None, None]
@@ -89,10 +124,12 @@ def correlate(
     *,
     line: bool,
     rotated: bool,
+    image_pattern: str,
+    reference_support: NDArray[np.bool_] | None,
 ) -> dic.Results:
     """Correlate a rectangular grid or the central horizontal row at unit step."""
-    reference = folder / "cam0_frame0.tiff"
-    deformed = folder / "cam0_frame1.tiff"
+    reference = folder / image_pattern.format(camera=0, frame=0)
+    deformed = folder / image_pattern.format(camera=0, frame=1)
     roi = dic.RegionOfInterest(reference)
     width, height = pixels
     radius = args.subset_size // 2
@@ -104,6 +141,8 @@ def correlate(
     if min(horizontal_size, vertical_size) < args.subset_size:
         raise ValueError("Subset size is too large for the finite-star ROI")
     roi.rect_region(edge, vertical_start, horizontal_size, vertical_size)
+    if reference_support is not None:
+        roi.mask[~reference_support] = 0
     seed_x = width // 2 if calibration is not None else int(width * 0.8)
     seed = [seed_x, centre]
     options = {
@@ -122,8 +161,14 @@ def correlate(
         return dic.calculate_2d(
             reference, deformed, max_displacement=TEMPORAL_SEARCH, **options
         )
-    references = [reference, folder / f"cam{camera_index}_frame0.tiff"]
-    deformed_images = [deformed, folder / f"cam{camera_index}_frame1.tiff"]
+    references = [
+        reference,
+        folder / image_pattern.format(camera=camera_index, frame=0),
+    ]
+    deformed_images = [
+        deformed,
+        folder / image_pattern.format(camera=camera_index, frame=1),
+    ]
     if rotated:
         # Pyvale's FFT seed rotates the secondary epipolar strip but retains the
         # reference patch axes. Align the vertical baselines with image X.
@@ -142,7 +187,11 @@ def correlate(
 
 
 def recover(
-    result: dic.Results, pitch: float, *, stereo: bool, rotated: bool
+    result: dic.Results,
+    metres_per_equivalent_pixel: float,
+    *,
+    stereo: bool,
+    rotated: bool,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
     """Recover final-frame displacement and select valid correlations."""
     valid = result.converged[-1].copy()
@@ -153,7 +202,10 @@ def recover(
         recovered = np.stack((values.u_mm[-1], values.v_mm[-1], values.w_mm[-1]))
         if rotated:
             recovered = np.einsum("ij,jyx->iyx", ROTATE_CAMERA.T, recovered)
-        recovered *= AXIS_FLIP[:, None, None] / (pitch * METRES_TO_MM)
+        # Pyvale computes physical millimetres. Plots use equivalent pixels.
+        recovered *= AXIS_FLIP[:, None, None] / (
+            metres_per_equivalent_pixel * METRES_TO_MM
+        )
     else:
         recovered = np.stack((result.u_px[-1], result.v_px[-1]))
     valid &= np.all(np.isfinite(recovered), axis=0)
@@ -287,16 +339,32 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     )
     stereo = pair is not None
     rotated = pair in ("above", "below")
+    symmetric = pair == SYMMETRIC_PAIR
+    support = None
     if stereo:
+        acquisition, secondary_label = stereo_acquisition(folder, acquisition, pair)
         calibration_files = acquisition.get("pyvale_correlation_calibration_files")
         if calibration_files is None:
             raise ValueError(f"Regenerate the renderer's OpenCV calibration for {tag}")
-        calibration_path = folder / calibration_files[pair]
+        calibration_path = folder / calibration_files[secondary_label]
         calibration = calib.loadtxt(calibration_path)
         camera_index = next(
-            cam["index"] for cam in acquisition["cameras"] if cam["label"] == pair
+            cam["index"]
+            for cam in acquisition["cameras"]
+            if cam["label"] == secondary_label
         )
         labels = ("World X", "World Y", "World Z")
+        if symmetric:
+            reference_camera = acquisition["cameras"][0]
+            origin = np.asarray(reference_camera["position"])
+            basis = Rotation.from_euler(
+                "ZYX", reference_camera["rotation_zyx_radians"]
+            ).as_matrix()
+            grid_x, grid_y = np.meshgrid(np.arange(pixels[0]), np.arange(pixels[1]))
+            rays = world_rays(grid_x, grid_y, calibration.cam0, reference_camera)
+            plane = origin[:2] - origin[2] * rays[..., :2] / rays[..., 2, None]
+            lower, upper = np.asarray(metadata["roi_bounds"]).T
+            support = np.all((plane >= lower) & (plane <= upper), axis=-1)
     else:
         calibration = None
         camera_index = 0
@@ -307,6 +375,9 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     print(f"{tag} {mode}", flush=True)
     stats = {
         "components": labels,
+        "metres_per_equivalent_pixel": acquisition.get(
+            "metres_per_equivalent_pixel", metadata["pixel_pitch"]
+        ),
         "correlation_image_rotation_ccw_degrees": 90 if rotated else 0,
     }
     for line in (False, True):
@@ -320,16 +391,28 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
             camera_index,
             line=line,
             rotated=rotated,
+            image_pattern=acquisition["image_pattern"],
+            reference_support=support,
         )
         x, y = result.ss_x, result.ss_y
         recovered, valid = recover(
-            result, metadata["pixel_pitch"], stereo=stereo, rotated=rotated
+            result,
+            stats["metres_per_equivalent_pixel"],
+            stereo=stereo,
+            rotated=rotated,
         )
         if rotated:
             x, y = pixels[0] - 1 - np.rot90(y, -1), np.rot90(x, -1)
             recovered = np.rot90(recovered, -1, axes=(1, 2))
             valid = np.rot90(valid, -1)
-        expected = calculate_expected(x, y, metadata, face_depth, stereo=stereo)
+        world_xy = None
+        if symmetric:
+            positions = plane[y.astype(int), x.astype(int)]
+            world_xy = (positions[..., 0], positions[..., 1])
+            recovered = np.einsum("ij,jyx->iyx", basis, recovered)
+        expected = calculate_expected(
+            x, y, metadata, face_depth, stereo=stereo, world_xy=world_xy
+        )
         if not np.any(valid):
             raise RuntimeError(f"No valid {kind} correlations for {tag} {mode}")
         residual = recovered - expected

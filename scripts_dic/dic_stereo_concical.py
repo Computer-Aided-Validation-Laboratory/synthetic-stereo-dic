@@ -7,7 +7,16 @@ from pathlib import Path
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
-from finite_star_dic_common import AXIS_FLIP, METRES_TO_MM, OUT_DIR, PAIRS, rotate_image
+from finite_star_dic_common import (
+    ALL_PAIRS,
+    AXIS_FLIP,
+    METRES_TO_MM,
+    OUT_DIR,
+    SYMMETRIC_PAIR,
+    rotate_image,
+    stereo_acquisition,
+    world_rays,
+)
 from numpy.typing import NDArray
 from pyvale import calib, dic
 from scipy.spatial.transform import Rotation
@@ -103,6 +112,37 @@ def make_roi(
     )
 
 
+def intersect_frustum(
+    camera: dict, intrinsics: calib.CamIntrinsics, geometry: dict
+) -> NDArray:
+    """Select the closest forward ray hit inside the finite lateral surface."""
+    width, height = camera["pixels"]
+    x, y = np.meshgrid(np.arange(width), np.arange(height))
+    rays = world_rays(x, y, intrinsics, camera)
+    origin = np.asarray(camera["position"])
+    length, large, small = (
+        geometry[key] for key in ("length", "large_radius", "small_radius")
+    )
+    taper = (large - small) / length
+    rho = large - taper * origin[0]
+    dr = -taper * rays[..., 0]
+    a = np.sum(rays[..., 1:] ** 2, axis=-1) - dr**2
+    b = rays[..., 1:] @ origin[1:] - rho * dr
+    c = origin[1:] @ origin[1:] - rho**2
+    discriminant = b**2 - a * c
+    half_interval = np.sqrt(np.maximum(discriminant, 0.0))
+    depth = np.full(x.shape, np.inf)
+    for numerator in (-b - half_interval, -b + half_interval):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            distance = numerator / a
+            axial = origin[0] + distance * rays[..., 0]
+        visible = (
+            (discriminant >= 0) & (distance > 0) & (axial >= 0) & (axial <= length)
+        )
+        depth = np.minimum(depth, np.where(visible, distance, np.inf))
+    return origin + np.where(np.isfinite(depth), depth, np.nan)[..., None] * rays
+
+
 def save_plots(
     output: Path,
     tag: str,
@@ -160,9 +200,9 @@ def save_plots(
             if component == 0:
                 axis.set_title(title)
             if column == 0:
-                axis.set_ylabel(f"World {label}\nFace-on row (px)")
+                axis.set_ylabel(f"World {label}\nReference row (px)")
             if component == 2:
-                axis.set_xlabel("Face-on column (px)")
+                axis.set_xlabel("Reference column (px)")
             fig.colorbar(
                 image,
                 ax=axis,
@@ -172,7 +212,7 @@ def save_plots(
                 else "neither",
             )
     fig.suptitle(
-        "Cone coordinates on the face-on image grid · differences use the 99th-percentile scale"
+        "Cone coordinates on the reference image grid · differences use the 99th-percentile scale"
     )
     fig.savefig(output / f"{tag}_shape.png", dpi=180)
     plt.close(fig)
@@ -184,8 +224,8 @@ def save_plots(
         grid, extent=extent, origin="upper", interpolation="nearest", cmap="magma"
     )
     axis.set(
-        xlabel="Face-on column (px)",
-        ylabel="Face-on row (px)",
+        xlabel="Reference column (px)",
+        ylabel="Reference row (px)",
         title="3D position error at matched pixel centres",
     )
     fig.colorbar(image, ax=axis, label="Euclidean error (equivalent px)")
@@ -206,10 +246,14 @@ def result_directory(folder: Path, pair: str, settings: StereoSettings) -> Path:
     )
 
 
+def pair_file_tag(pair: str) -> str:
+    return pair if pair == SYMMETRIC_PAIR else f"face_on_{pair}"
+
+
 def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
     """Correlate the reference pair and compare reconstructed and analytical points."""
-    if pair not in PAIRS:
-        raise ValueError(f"Choose a stereo pair from {PAIRS}")
+    if pair not in ALL_PAIRS:
+        raise ValueError(f"Choose a stereo pair from {ALL_PAIRS}")
     if (
         settings.subset_size < 5
         or settings.subset_size % 2 != 1
@@ -221,6 +265,7 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
     matplotlib.use("Agg")
     folder = OUT_DIR / case_tag
     acquisition = json.loads((folder / "acquisition.json").read_text())
+    acquisition, secondary_label = stereo_acquisition(folder, acquisition, pair)
     geometry_meta = json.loads(
         (
             OUT_DIR.parent / "data" / "conicalfrustrum" / case_tag / "metadata.json"
@@ -230,27 +275,37 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
     taper = (geometry["large_radius"] - geometry["small_radius"]) / geometry["length"]
     face = acquisition["cameras"][0]
     secondary = next(
-        camera for camera in acquisition["cameras"] if camera["label"] == pair
+        camera
+        for camera in acquisition["cameras"]
+        if camera["label"] == secondary_label
     )
-    native = calib.loadtxt(folder / acquisition["pyvale_calibration_files"][pair])
+    native = calib.loadtxt(
+        folder / acquisition["pyvale_calibration_files"][secondary_label]
+    )
     calibration = calib.loadtxt(
-        folder / acquisition["pyvale_correlation_calibration_files"][pair]
+        folder / acquisition["pyvale_correlation_calibration_files"][secondary_label]
     )
-    with np.load(folder / acquisition["face_on_hoops"]["map"]) as data:
-        truth = predict_points(
-            data["radius_equivalent_pixels"],
-            data["axial_equivalent_pixels"],
-            face,
-            native.cam0,
-            pitch,
-        )
+    if pair == SYMMETRIC_PAIR:
+        truth = intersect_frustum(face, native.cam0, geometry)
+    else:
+        with np.load(folder / acquisition["face_on_hoops"]["map"]) as data:
+            truth = predict_points(
+                data["radius_equivalent_pixels"],
+                data["axial_equivalent_pixels"],
+                face,
+                native.cam0,
+                pitch,
+            )
     mask = make_roi(truth, secondary, native.cam1, taper, settings)
     height, width = mask.shape
     seed = [
         int(width * settings.seed_fraction[0]),
         int(height * settings.seed_fraction[1]),
     ]
-    paths = [folder / f"cam{cam['index']}_frame0.tiff" for cam in (face, secondary)]
+    paths = [
+        folder / acquisition["image_pattern"].format(camera=cam["index"], frame=0)
+        for cam in (face, secondary)
+    ]
     rotated = pair in ROTATED_PAIRS
     if rotated:
         references = [rotate_image(path) for path in paths]
@@ -260,7 +315,7 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
         references = paths
     output = result_directory(folder, pair, settings)
     output.mkdir(parents=True, exist_ok=True)
-    tag = f"face_on_{pair}"
+    tag = pair_file_tag(pair)
     print(f"Reconstructing {case_tag} / {pair}", flush=True)
     # Pyvale recognizes this repeated reference pair and reconstructs it only once.
     result = dic.calculate_3d(
@@ -291,8 +346,10 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
         x, y = width - 1 - y, x
         points = points[:, [1, 0, 2]] * [-1, 1, 1]
     face_basis = Rotation.from_euler("ZYX", face["rotation_zyx_radians"]).as_matrix()
+    # Camera positions in acquisition metadata and analytical truth use mesh units.
+    mm_per_world_unit = METRES_TO_MM * acquisition.get("world_units_to_metres", 1.0)
     recovered = (
-        ((points * AXIS_FLIP) / METRES_TO_MM) @ face_basis.T + face["position"]
+        ((points * AXIS_FLIP) / mm_per_world_unit) @ face_basis.T + face["position"]
     ) / pitch
     expected = truth[y, x] / pitch
     valid = (
@@ -333,6 +390,7 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
     stats = {
         "pair": pair,
         "units": "equivalent pixels",
+        "metres_per_equivalent_pixel": mm_per_world_unit * pitch / METRES_TO_MM,
         "valid_subsets": int(valid.sum()),
         "candidate_subsets": valid.size,
         "subset_size": settings.subset_size,

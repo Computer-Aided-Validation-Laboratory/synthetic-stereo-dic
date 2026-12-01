@@ -1,8 +1,8 @@
-"""Run all four Pyvale stereo pairs for the selected rendered finite-star cases."""
+"""Run all Pyvale stereo pairs for the selected rendered finite-star cases."""
 
 import argparse
 
-from finite_star_dic_common import OUT_DIR, PAIRS, add_options, process
+from finite_star_dic_common import ALL_PAIRS, OUT_DIR, add_options, process
 
 
 def main() -> None:
@@ -22,7 +22,7 @@ def main() -> None:
     if missing:
         parser.error(f"unknown rendered cases: {', '.join(missing)}")
     for tag in dict.fromkeys(tags):
-        for pair in PAIRS:
+        for pair in ALL_PAIRS:
             process(tag, args, pair)
 
 

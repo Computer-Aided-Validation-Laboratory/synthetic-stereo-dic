@@ -3,11 +3,11 @@
 from dataclasses import replace
 
 from dic_stereo_concical import CASE_TAG, StereoSettings, process
-from finite_star_dic_common import PAIRS
+from finite_star_dic_common import ALL_PAIRS
 
 # User-configurable constants. Unspecified settings use the single-pair defaults.
 CASE = CASE_TAG
-STEREO_PAIRS = PAIRS
+STEREO_PAIRS = ALL_PAIRS
 SETTINGS = StereoSettings()
 SHAPE_FUNCTIONS = ("QUAD", "AFFINE")
 

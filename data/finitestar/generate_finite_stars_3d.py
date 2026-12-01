@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 
 DATA_DIR = Path(__file__).resolve().parent
 ROI_PIXELS = (4000, 500)
+# Mesh units per equivalent pixel. Riley calibration export assigns 0.1 mm to it.
 PIXEL_PITCH = 1.0
 PADDING_PIXELS = (20.0, 20.0)  # Per side, in X and Y.
 WAVELENGTH_PIXELS = (10.0, 300.0)

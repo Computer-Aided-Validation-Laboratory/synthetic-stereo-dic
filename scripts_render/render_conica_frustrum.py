@@ -236,7 +236,8 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
         "image_pattern": "cam{camera}_frame0.tiff",
         "frames": {"0": "reference"},
         "stereo_angle_degrees": STEREO_ANGLE_DEGREES,
-        **save_calibrations(output, cameras),
+        # Export the same 0.1 mm/equivalent-pixel scale as the finite-star cases.
+        **save_calibrations(output, cameras, pixel_pitch=pitch),
         "speckle": {
             "pattern": "disk",
             "intrinsic_diameter_equivalent_pixels": SPECKLE_DIAMETER_PIXELS,

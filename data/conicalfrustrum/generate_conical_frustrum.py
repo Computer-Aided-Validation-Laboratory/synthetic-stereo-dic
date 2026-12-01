@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 # User-configurable constants. Geometric dimensions are in equivalent pixels.
 DATA_DIR = Path(__file__).resolve().parent
 ROI_PIXELS = (4000, 500)
+# Mesh units per equivalent pixel. Riley calibration export assigns 0.1 mm to it.
 PIXEL_PITCH = 1.0
 LENGTH_PIXELS = 4000.0
 LARGE_RADIUS_PIXELS = 500.0

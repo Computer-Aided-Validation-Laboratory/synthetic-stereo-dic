@@ -8,8 +8,19 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from dic_stereo_concical import CASE_TAG, StereoSettings, result_directory
-from finite_star_dic_common import OUT_DIR, PAIRS
+from dic_stereo_concical import (
+    CASE_TAG,
+    StereoSettings,
+    pair_file_tag,
+    result_directory,
+)
+from finite_star_dic_common import (
+    ALL_PAIRS,
+    OUT_DIR,
+    PAIRS,
+    SYMMETRIC_ACQUISITION,
+    SYMMETRIC_PAIR,
+)
 from numpy.typing import NDArray
 
 # User-configurable constants.
@@ -27,7 +38,7 @@ COLORS = ("tab:orange", "tab:blue")
 def read_matches(folder: Path, pair: str, method: str) -> tuple[pd.DataFrame, dict]:
     """Read valid world coordinates and the exact axial position of each match."""
     run = result_directory(folder, pair, replace(SETTINGS, shape_function=method))
-    tag = f"face_on_{pair}"
+    tag = pair_file_tag(pair)
     stats = json.loads((run / f"{tag}_statistics.json").read_text(encoding="utf-8"))
     if stats["settings"]["shape_function"] != method:
         raise ValueError(f"Wrong shape function in {run}")
@@ -112,10 +123,12 @@ def save_plot(
     output: Path, bands: pd.DataFrame, *, quadratic_only: bool = False
 ) -> None:
     """Plot signed median profiles and percentile envelopes for every stereo pair."""
+    pairs = tuple(bands["pair"].unique())
+    rows = (len(pairs) + 1) // 2
     fig, axes = plt.subplots(
-        2, 2, figsize=(13, 8), sharex=True, sharey=True, layout="constrained"
+        rows, 2, figsize=(13, 4 * rows), sharex=True, sharey=True, layout="constrained"
     )
-    for axis, pair in zip(axes.flat, PAIRS):
+    for index, (axis, pair) in enumerate(zip(axes.flat, pairs)):
         axis.axhline(0, color="0.4", linestyle="--", linewidth=0.8)
         for method, label, color in zip(METHODS, LABELS, COLORS):
             if quadratic_only and method != "QUAD":
@@ -128,12 +141,17 @@ def save_plot(
                 x, series["lower"], series["upper"], color=color, alpha=0.20
             )
             axis.plot(x, series["median"], color=color, label=label, linewidth=1.6)
-        axis.set_title(f"Face-on + {pair}")
+        axis.set_title(
+            "Symmetric left + right" if pair == SYMMETRIC_PAIR else f"Face-on + {pair}"
+        )
         axis.grid(alpha=0.25)
-    for axis in axes[:, 0]:
-        axis.set_ylabel("Recovered − analytical radius (equivalent px)")
-    for axis in axes[-1]:
-        axis.set_xlabel("Axial distance from tip (equivalent px)")
+        if index % 2 == 0:
+            axis.set_ylabel("Recovered − analytical radius (equivalent px)")
+        if index + 2 >= len(pairs):
+            axis.set_xlabel("Axial distance from tip (equivalent px)")
+            axis.tick_params(labelbottom=True)
+    for axis in list(axes.flat)[len(pairs) :]:
+        axis.set_visible(False)
     axes[0, 0].legend()
     title = "Quadratic radius residual" if quadratic_only else "Radius residual"
     fig.suptitle(
@@ -160,7 +178,8 @@ def main() -> None:
     )
     taper = (large - small) / length
     profiles, summaries = [], {}
-    for pair in PAIRS:
+    pairs = ALL_PAIRS if (folder / SYMMETRIC_ACQUISITION).is_file() else PAIRS
+    for pair in pairs:
         profile, summary = compare_pair(folder, pair, length, large, taper)
         profiles.append(profile)
         summaries[pair] = summary

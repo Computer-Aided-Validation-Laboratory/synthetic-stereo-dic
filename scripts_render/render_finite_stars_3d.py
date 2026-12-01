@@ -34,8 +34,11 @@ SUB_SAMPLE = 8
 THREADS = 8
 
 CAMERA_LABELS = ("face_on", "left", "right", "above", "below")
-STEREO_FILE_PATTERN = "stereo_data_face_on_{label}.csv"
 METRES_TO_MM = 1000.0
+# One equivalent object pixel represents 0.1 mm. Keep mesh and raster poses in
+# benchmark units, then scale both camera centres and targets for metric exports.
+# This common scene scaling preserves projection, speckle size and stereo angles.
+METRES_PER_EQUIVALENT_PIXEL = 1e-4
 ROTATE_CAMERA = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
 
 
@@ -161,19 +164,38 @@ def read_camera_csv(path: Path) -> dict[str, str]:
 
 
 def save_calibrations(
-    output: Path, cameras: tuple[riley.Camera, ...]
+    output: Path,
+    cameras: tuple[riley.Camera, ...],
+    *,
+    pixel_pitch: float,
+    labels: tuple[str, ...] = CAMERA_LABELS,
+    setup: str = "face_on",
 ) -> dict[str, str | dict[str, str]]:
     """Save Riley OpenCV setups and calibration files in Pyvale's native schema."""
+    world_units_to_metres = METRES_PER_EQUIVALENT_PIXEL / pixel_pitch
+    metric_cameras = tuple(
+        replace(
+            camera,
+            pos_world=tuple(
+                value * world_units_to_metres for value in camera.pos_world
+            ),
+            roi_cent_world=tuple(
+                value * world_units_to_metres for value in camera.roi_cent_world
+            ),
+            coord_sys=riley.CameraCoordSys.opencv,
+        )
+        for camera in cameras
+    )
     stereo_files = {}
     pyvale_files = {}
     correlation_files = {}
-    for label, camera in zip(CAMERA_LABELS[1:], cameras[1:]):
-        filename = STEREO_FILE_PATTERN.format(label=label)
+    for label, camera in zip(labels[1:], metric_cameras[1:]):
+        filename = f"stereo_data_{setup}_{label}.csv"
         riley.save_stereo_pair(
             str(output),
             filename,
-            replace(cameras[0], coord_sys=riley.CameraCoordSys.opencv),
-            replace(camera, coord_sys=riley.CameraCoordSys.opencv),
+            metric_cameras[0],
+            camera,
         )
         stereo_files[label] = filename
         pair = read_camera_csv(output / filename)
@@ -220,7 +242,7 @@ def save_calibrations(
             translation,
             Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
         )
-        pyvale_name = f"pyvale_calibration_face_on_{label}.csv"
+        pyvale_name = f"pyvale_calibration_{setup}_{label}.csv"
         calib.savetxt(native, output / pyvale_name)
         pyvale_files[label] = correlation_files[label] = pyvale_name
 
@@ -243,11 +265,13 @@ def save_calibrations(
                 ROTATE_CAMERA @ translation,
                 Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
             )
-            pyvale_name = f"pyvale_calibration_face_on_{label}_ccw90.csv"
+            pyvale_name = f"pyvale_calibration_{setup}_{label}_ccw90.csv"
             calib.savetxt(correlation, output / pyvale_name)
             correlation_files[label] = pyvale_name
     return {
         "stereo_convention": "OpenCV",
+        "metres_per_equivalent_pixel": METRES_PER_EQUIVALENT_PIXEL,
+        "world_units_to_metres": world_units_to_metres,
         "stereo_files": stereo_files,
         "pyvale_calibration_files": pyvale_files,
         "pyvale_correlation_calibration_files": correlation_files,
@@ -298,7 +322,7 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
         "image_pattern": "cam{camera}_frame{frame}.tiff",
         "frames": {"0": "reference", "1": "deformed"},
         "stereo_angle_degrees": STEREO_ANGLE_DEGREES,
-        **save_calibrations(output, cameras),
+        **save_calibrations(output, cameras, pixel_pitch=pitch),
         "speckle": {
             "pattern": "disk",
             "face_on_diameter_pixels": SPECKLE_DIAMETER_PIXELS,
