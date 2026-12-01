@@ -246,3 +246,7 @@ __marimo__/
 /data/finitestar/data/
 /data/finitestar/fs3d_*/
 /data/finitestar/vis/
+
+# Generated conical frustum benchmark datasets and analysis
+/data/conicalfrustrum/cf3d_*/
+/data/conicalfrustrum/vis/

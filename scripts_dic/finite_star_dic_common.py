@@ -3,7 +3,6 @@
 import argparse
 import json
 from pathlib import Path
-from shutil import copyfile
 
 import matplotlib
 import matplotlib.pyplot as plt
@@ -306,9 +305,6 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     output = folder / f"dic_{mode}_subset{args.subset_size}_step{args.map_step}"
     output.mkdir(parents=True, exist_ok=True)
     print(f"{tag} {mode}", flush=True)
-    if stereo:
-        copyfile(calibration_path, output / "pyvale_calibration.csv")
-
     stats = {
         "components": labels,
         "correlation_image_rotation_ccw_degrees": 90 if rotated else 0,

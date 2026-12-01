@@ -177,6 +177,38 @@ def save_maps(
     plt.close(fig)
 
 
+def save_centreline_residual(
+    output: Path,
+    title: str,
+    x: FloatArray,
+    residual: FloatArray,
+) -> None:
+    """Plot signed FE interpolation residuals on the horizontal centreline."""
+    fig, axes = plt.subplots(3, 1, figsize=(13, 7), layout="constrained", sharex=True)
+    fig.suptitle(title)
+    for axis, component, values in zip(axes, "XYZ", residual):
+        limit = max(float(np.max(np.abs(values))), 1e-12)
+        axis.axhline(0, color="0.5", linestyle="--", linewidth=0.8)
+        axis.plot(x, values, linewidth=1)
+        axis.set_ylim(-1.05 * limit, 1.05 * limit)
+        axis.set_ylabel(f"{component} residual (equivalent px)")
+        axis.grid(alpha=0.25)
+    axes[-1].set_xlabel("Reference X (equivalent px)")
+    fig.savefig(output, dpi=PLOT_DPI)
+    plt.close(fig)
+
+
+def summarise_residual(values: FloatArray) -> dict[str, float | bool]:
+    """Summarise signed interpolation errors in equivalent pixels."""
+    max_abs = float(np.max(np.abs(values)))
+    return {
+        "rmse_pixels": float(np.sqrt(np.mean(values**2))),
+        "max_abs_residual_pixels": max_abs,
+        "mean_signed_residual_pixels": float(np.mean(values)),
+        "tolerance_met": max_abs <= MAX_ABS_RESIDUAL_PIXELS,
+    }
+
+
 def analyse(refinement: int, samples_per_pixel: int) -> None:
     """Analyse each dataset and save plots plus per-component residual statistics."""
     if min(refinement, samples_per_pixel) < 1:
@@ -213,17 +245,23 @@ def analyse(refinement: int, samples_per_pixel: int) -> None:
             for start, end, count in zip(lower, upper, sample_counts)
         )
         nx, ny = item["mesh"]["elements"]
-        recovered, unmapped = interpolate(path.parent, nx, ny, x, y)
-        recovered /= pitch
+        centre_y = float(bounds[1].mean())
+        # Append the exact centreline so both diagnostics share one mesh load.
+        samples, unmapped = interpolate(path.parent, nx, ny, x, np.append(y, centre_y))
+        samples /= pitch
+        recovered, centreline = samples[:, :-1], samples[:, -1]
+        centreline_unmapped = int(np.count_nonzero(np.isnan(centreline[0])))
 
         # Evaluate the exact displacement independently at the reference samples.
         wavelength_min, wavelength_max = np.asarray(item["wavelength_pixels"]) * pitch
         wavelength = np.interp(x, bounds[0], (wavelength_min, wavelength_max))
-        phase = 2 * np.pi * (y[:, None] - bounds[1].mean()) / wavelength
+        phase = 2 * np.pi * (y[:, None] - centre_y) / wavelength
         phases = np.deg2rad(item["phases_degrees"])
         amplitudes = np.asarray(item["amplitudes_pixels"])
         exact = amplitudes[:, None, None] * np.cos(phase + phases[:, None, None])
         residual = recovered - exact
+        # The spatial phase is zero at y = yc, leaving each component's phase offset.
+        centreline_residual = centreline - (amplitudes * np.cos(phases))[:, None]
 
         pattern = item["pattern"]
         tag = path.parent.name
@@ -235,22 +273,23 @@ def analyse(refinement: int, samples_per_pixel: int) -> None:
             "mesh": item["mesh"],
             "samples_per_pixel": samples_per_pixel,
             "evaluation_grid": sample_counts.tolist(),
-            "unmapped_points": unmapped,
+            "unmapped_points": unmapped - centreline_unmapped,
             "max_abs_tolerance_pixels": MAX_ABS_RESIDUAL_PIXELS,
             "components": {},
+            "centreline": {
+                "reference_y_equivalent_pixels": centre_y / pitch,
+                "sample_count": x.size,
+                "unmapped_points": centreline_unmapped,
+                "components": {},
+            },
         }
         if unmapped:
             stats_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
-            raise ValueError(f"{pattern}: {unmapped} unmapped ROI evaluation points")
+            raise ValueError(f"{pattern}: {unmapped} unmapped ROI or centreline points")
 
-        for axis, field in zip("xyz", residual):
-            max_abs = float(np.max(np.abs(field)))
-            stats["components"][axis] = {
-                "rmse_pixels": float(np.sqrt(np.mean(field**2))),
-                "max_abs_residual_pixels": max_abs,
-                "mean_signed_residual_pixels": float(np.mean(field)),
-                "tolerance_met": max_abs <= MAX_ABS_RESIDUAL_PIXELS,
-            }
+        for axis, field, line in zip("xyz", residual, centreline_residual):
+            stats["components"][axis] = summarise_residual(field)
+            stats["centreline"]["components"][axis] = summarise_residual(line)
 
         stats_path.write_text(json.dumps(stats, indent=2) + "\n", encoding="utf-8")
         peak_residual = max(
@@ -279,6 +318,12 @@ def analyse(refinement: int, samples_per_pixel: int) -> None:
             residual,
             extent,
             residual_limit,
+        )
+        save_centreline_residual(
+            VIS_DIR / f"{prefix}_centreline_residual.png",
+            f"{pattern} | Centreline residual (Quad9 minus analytical)",
+            x / pitch,
+            centreline_residual,
         )
         tolerance_met = peak_residual <= MAX_ABS_RESIDUAL_PIXELS
         print(

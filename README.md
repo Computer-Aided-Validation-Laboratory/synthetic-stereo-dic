@@ -1,4 +1,4 @@
-# synthetic-stereo-dic
+# Synthetic Stereo DIC Challenge
 
 Synthetic stereo DIC challenge analysis scripts
 
