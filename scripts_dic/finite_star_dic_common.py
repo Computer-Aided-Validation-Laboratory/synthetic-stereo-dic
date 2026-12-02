@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Pyvale correlation, ground truth and plots shared by the finite-star scripts."""
 
 import argparse
@@ -30,7 +37,6 @@ METRES_TO_MM = 1000.0
 # Transform between the face-on OpenCV axes and the Riley world axes.
 AXIS_FLIP = np.array([1.0, -1.0, -1.0])
 ROTATE_CAMERA = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
-FloatArray = NDArray[np.float64]
 
 
 def load_case(tag: str) -> tuple[Path, dict, dict]:
@@ -49,6 +55,33 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--threads", type=int, default=THREADS)
 
 
+def run_stereo_cases(
+    description: str, pairs: tuple[str, ...], *, acquisition_file: str
+) -> None:
+    """Run a finite-star stereo workflow for one or more rendered cases."""
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "tags",
+        nargs="*",
+        metavar="CASE",
+        help="defaults to all cases rendered for this setup",
+    )
+    add_options(parser)
+    args = parser.parse_args()
+    rendered = sorted(
+        path.parent.name for path in OUT_DIR.glob(f"fs3d_*/{acquisition_file}")
+    )
+    tags = args.tags or rendered
+    if not tags:
+        parser.error(f"no matching finite-star renders found in {OUT_DIR}")
+    missing = sorted(set(tags) - set(rendered))
+    if missing:
+        parser.error(f"cases without matching renders: {', '.join(missing)}")
+    for tag in dict.fromkeys(tags):
+        for pair in pairs:
+            process(tag, args, pair)
+
+
 def rotate_image(path: Path) -> NDArray[np.uint8]:
     """Read a TIFF and rotate it 90 degrees counterclockwise for correlation."""
     with Image.open(path) as image:
@@ -60,16 +93,22 @@ def stereo_acquisition(folder: Path, acquisition: dict, pair: str) -> tuple[dict
     if pair == SYMMETRIC_PAIR:
         path = folder / SYMMETRIC_ACQUISITION
         if not path.is_file():
-            raise FileNotFoundError(
-                f"Run scripts_render/render_symmetric_stereo.py for {folder.name}"
+            renderer = (
+                "render_symmetric_finite_stars_3d.py"
+                if folder.name.startswith("fs3d_")
+                else "render_symmetric_conical_frustum.py"
             )
+            raise FileNotFoundError(f"Run scripts_render/{renderer} for {folder.name}")
         return json.loads(path.read_text()), "right"
     return acquisition, pair
 
 
 def world_rays(
-    x: FloatArray, y: FloatArray, intrinsics: calib.CamIntrinsics, camera: dict
-) -> FloatArray:
+    x: NDArray[np.float64],
+    y: NDArray[np.float64],
+    intrinsics: calib.CamIntrinsics,
+    camera: dict,
+) -> NDArray[np.float64]:
     """Return world ray directions at zero-based image pixel centres."""
     horizontal = (x - intrinsics.cx) / intrinsics.fx
     vertical = (intrinsics.cy - y) / intrinsics.fy
@@ -79,14 +118,14 @@ def world_rays(
 
 
 def calculate_expected(
-    x: FloatArray,
-    y: FloatArray,
+    x: NDArray[np.float64],
+    y: NDArray[np.float64],
     metadata: dict,
     face_depth: float,
     *,
     stereo: bool,
-    world_xy: tuple[FloatArray, FloatArray] | None = None,
-) -> FloatArray:
+    world_xy: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+) -> NDArray[np.float64]:
     """Evaluate the analytical field at the reference subset centres."""
     bounds = np.asarray(metadata["roi_bounds"])
     pitch = metadata["pixel_pitch"]
@@ -192,7 +231,7 @@ def recover(
     *,
     stereo: bool,
     rotated: bool,
-) -> tuple[FloatArray, NDArray[np.bool_]]:
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
     """Recover final-frame displacement and select valid correlations."""
     valid = result.converged[-1].copy()
     if stereo:
@@ -215,10 +254,10 @@ def recover(
 
 def save_maps(
     path: Path,
-    x: FloatArray,
-    y: FloatArray,
-    expected: FloatArray,
-    recovered: FloatArray,
+    x: NDArray[np.float64],
+    y: NDArray[np.float64],
+    expected: NDArray[np.float64],
+    recovered: NDArray[np.float64],
     labels: tuple[str, ...],
 ) -> None:
     """Plot analytical, recovered and signed residual fields at subset centres."""
@@ -268,12 +307,12 @@ def save_maps(
 
 def save_centreline(
     path: Path,
-    x: FloatArray,
+    x: NDArray[np.float64],
     row: int,
-    expected: FloatArray,
-    recovered: FloatArray,
+    expected: NDArray[np.float64],
+    recovered: NDArray[np.float64],
     labels: tuple[str, ...],
-    amplitudes: FloatArray | None,
+    amplitudes: NDArray[np.float64] | None,
 ) -> None:
     """Plot the central horizontal displacement signal at unit pixel spacing."""
     fig, axes = plt.subplots(
@@ -301,9 +340,9 @@ def save_centreline(
 
 def save_centreline_residual(
     path: Path,
-    x: FloatArray,
+    x: NDArray[np.float64],
     row: int,
-    residual: FloatArray,
+    residual: NDArray[np.float64],
     labels: tuple[str, ...],
 ) -> None:
     """Plot DIC minus expected displacement along the central image row."""

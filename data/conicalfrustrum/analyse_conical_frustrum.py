@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Verify a frustum's curved Quad9 geometry and visualize its developed texture."""
 
 import argparse
@@ -8,7 +15,8 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
-from generate_conical_frustrum import FloatArray, IntArray, develop, quad9_basis
+from generate_conical_frustrum import IntArray, develop, quad9_basis
+from numpy.typing import NDArray
 from PIL import Image
 
 # User-configurable constants.
@@ -24,11 +32,11 @@ WINDOW_SIZE = (2000, 700)
 
 
 def measure_errors(
-    coords: FloatArray,
+    coords: NDArray[np.float64],
     connect: IntArray,
-    uv: FloatArray,
+    uv: NDArray[np.float64],
     metadata: dict,
-) -> tuple[dict, FloatArray]:
+) -> tuple[dict, NDArray[np.float64]]:
     """Return global error statistics and the peak position error per cell."""
     length, large, small = (
         metadata["geometry"][key] for key in ("length", "large_radius", "small_radius")
@@ -107,10 +115,10 @@ def measure_errors(
 
 def save_mesh_views(
     tag: str,
-    coords: FloatArray,
+    coords: NDArray[np.float64],
     connect: IntArray,
-    uv: FloatArray,
-    errors: FloatArray,
+    uv: NDArray[np.float64],
+    errors: NDArray[np.float64],
     metadata: dict,
 ) -> None:
     """Render surface, hoop lines, wrapped speckle, curvature, and geometry error."""
@@ -200,7 +208,7 @@ def save_mesh_views(
 
 
 def save_developed_uv(
-    tag: str, uv: FloatArray, connect: IntArray, metadata: dict
+    tag: str, uv: NDArray[np.float64], connect: IntArray, metadata: dict
 ) -> None:
     """Draw the developed mesh and the two edges of the UV seam."""
     pitch = metadata["pixel_pitch"]

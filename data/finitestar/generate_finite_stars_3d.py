@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Generate structured Quad9 finite-star datasets for Riley."""
 
 import argparse
@@ -27,8 +34,6 @@ PATTERNS = {
     "combined_quadrature": ((0.0, 0.5, 0.5), (0.0, 0.0, 90.0)),
 }
 SELECTED_PATTERNS = tuple(PATTERNS)
-
-FloatArray = NDArray[np.float64]
 
 
 def format_tag_value(value: float) -> str:
@@ -68,7 +73,7 @@ def grade_axis(
     wavelength_min: float,
     wavelength_slope: float,
     phase_gradient_factor: float,
-) -> FloatArray:
+) -> NDArray[np.float64]:
     """Build vertex positions with mandatory breaks at the ROI edges.
 
     Within the chirp segment, the X phase gradient in cycles per unit is
@@ -104,7 +109,7 @@ def grade_axis(
     return np.asarray(vertices)
 
 
-def insert_midpoints(vertices: FloatArray) -> FloatArray:
+def insert_midpoints(vertices: NDArray[np.float64]) -> NDArray[np.float64]:
     """Return the alternating corner and midside coordinates of one axis."""
     nodes = np.empty(2 * vertices.size - 1)
     nodes[::2] = vertices

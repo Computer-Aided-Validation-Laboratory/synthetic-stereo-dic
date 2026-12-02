@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Compare affine and quadratic cone radius errors on common stereo subsets."""
 
 import json

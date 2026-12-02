@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Render the symmetric 20-degree stereo pair for finite-star and frustum cases."""
 
 import argparse
@@ -7,15 +14,10 @@ from pathlib import Path
 
 import numpy as np
 import riley
-from render_conica_frustrum import DEFAULT_CASE as FRUSTUM_CASE
-from render_conica_frustrum import create_frustum_cameras
-from render_finite_stars_3d import (
-    DATA_DIR as FINITE_STAR_DATA,
-)
+from render_conical_frustrum import create_frustum_cameras
 from render_finite_stars_3d import (
     OFF_AXIS_MARGIN_PIXELS,
     OUTPUT_DIR,
-    ROOT,
     THREADS,
     create_cameras,
     create_disk_shader,
@@ -25,9 +27,6 @@ from scipy.spatial.transform import Rotation
 
 # User-configurable constants.
 HALF_ANGLE_DEGREES = 10.0
-CASE_TAGS: tuple[
-    str, ...
-] = ()  # Empty selects all finite stars and the default frustum.
 LABELS = ("left", "right")
 IMAGE_STEM = "symmetric_cam{camera}_frame{frame}"
 
@@ -114,6 +113,15 @@ def render(dataset: Path, threads: int) -> None:
         setup="symmetric",
     )
     acquisition = {
+        "speckle": {
+            "pattern": "disk",
+            "radius_object_units": shader.params.radius,
+            "radius_jitter_object_units": shader.params.jitter,
+            "coverage": shader.params.coverage,
+            "seed": shader.params.seed,
+            "foreground": shader.params.foreground,
+            "background": shader.params.background,
+        },
         "dataset": dataset.name,
         "image_pattern": IMAGE_STEM + ".tiff",
         "stereo_angle_degrees": 2 * HALF_ANGLE_DEGREES,
@@ -137,29 +145,22 @@ def render(dataset: Path, threads: int) -> None:
     print(f"Saved symmetric pair to {output}", flush=True)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+def run_cases(
+    description: str, data_dir: Path, prefix: str, *, defaults: tuple[str, ...]
+) -> None:
+    """Run the selected symmetric renders for one benchmark family."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("tags", nargs="*", metavar="CASE")
     parser.add_argument("--threads", type=int, default=THREADS)
     args = parser.parse_args()
     datasets = {
         path.parent.name: path.parent
-        for directory, prefix in (
-            (FINITE_STAR_DATA, "fs3d"),
-            (ROOT / "data/conicalfrustrum", "cf3d"),
-        )
-        for path in directory.glob(f"{prefix}_*/metadata.json")
+        for path in sorted(data_dir.glob(f"{prefix}_*/metadata.json"))
     }
-    tags = (
-        args.tags
-        or CASE_TAGS
-        or (*sorted(tag for tag in datasets if tag.startswith("fs3d_")), FRUSTUM_CASE)
-    )
+    tags = args.tags or defaults or tuple(datasets)
+    if not tags:
+        parser.error(f"no {prefix} datasets found in {data_dir}")
     if args.threads < 1 or any(tag not in datasets for tag in tags):
-        parser.error("provide valid case tags and a positive thread count")
+        parser.error(f"provide valid {prefix} case tags and a positive thread count")
     for tag in dict.fromkeys(tags):
         render(datasets[tag], args.threads)
-
-
-if __name__ == "__main__":
-    main()

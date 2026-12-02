@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Generate a curved Quad9 conical frustum and developed material UVs."""
 
 import argparse
@@ -38,16 +45,19 @@ QUAD9_NODES = np.array(
     ]
 )
 QUAD9_EDGES = np.array([[0, 1, 4], [1, 2, 5], [2, 3, 6], [3, 0, 7]])
-FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 
 
-def quad9_basis(points: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
+def quad9_basis(
+    points: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
     """Return Quad9 values and derivatives with shape (samples, 9)."""
     xi, eta = points.T
     a, b = QUAD9_NODES.T
 
-    def basis(coord: FloatArray, node: IntArray) -> tuple[FloatArray, FloatArray]:
+    def basis(
+        coord: NDArray[np.float64], node: IntArray
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         coord = coord[:, None]
         value = np.where(node == 0, 1 - coord**2, coord * (coord + node) / 2)
         derivative = np.where(node == 0, -2 * coord, coord + node / 2)
@@ -58,7 +68,9 @@ def quad9_basis(points: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]
     return x * y, dx * y, x * dy
 
 
-def develop(radius: FloatArray, angle: FloatArray, slope: float) -> FloatArray:
+def develop(
+    radius: NDArray[np.float64], angle: NDArray[np.float64], slope: float
+) -> NDArray[np.float64]:
     """Map conical coordinates to an isometric annular sector in object units."""
     sine = slope / np.hypot(1, slope)
     slant_radius = radius / sine
@@ -69,7 +81,7 @@ def develop(radius: FloatArray, angle: FloatArray, slope: float) -> FloatArray:
 
 
 def validate_edges(
-    coords: FloatArray,
+    coords: NDArray[np.float64],
     connect: IntArray,
     length: float,
     circumferential: int,
@@ -112,7 +124,7 @@ def generate_mesh(
     axial: int,
     circumferential: int,
     tolerance: float,
-) -> tuple[FloatArray, IntArray, float]:
+) -> tuple[NDArray[np.float64], IntArray, float]:
     """Build and export a conformal, outward-oriented mesh of the exact CAD cone."""
     import gmsh
 
@@ -216,12 +228,14 @@ def generate_mesh(
 
 
 def split_uv_seam(
-    coords: FloatArray,
+    coords: NDArray[np.float64],
     connect: IntArray,
     seam: float,
     slope: float,
     axial: int,
-) -> tuple[FloatArray, IntArray, FloatArray, FloatArray, float]:
+) -> tuple[
+    NDArray[np.float64], IntArray, NDArray[np.float64], NDArray[np.float64], float
+]:
     """Duplicate the rear seam and normalize developed UVs with one common scale."""
     azimuth = np.arctan2(coords[:, 2], coords[:, 1])
     shifted = azimuth - (seam - pi)

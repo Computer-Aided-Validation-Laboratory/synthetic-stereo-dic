@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Render finite-star datasets with five Riley cameras and four stereo pairs."""
 
 import argparse
@@ -25,9 +32,12 @@ FOCAL_LENGTH = 0.05
 OFF_AXIS_MARGIN_PIXELS = 2.0
 
 SPECKLE_DIAMETER_PIXELS = 3.0  # Nominal diameter in the face-on reference image.
-SPECKLE_COVERAGE = 0.5
+SPECKLE_COVERAGE = 0.6
 SPECKLE_SEED = 42
-SPECKLE_RADIUS_JITTER_FRACTION = 0.15
+SPECKLE_RADIUS_JITTER_FRACTION = 0.0
+# Keep the material intensities away from the endpoints of the 8-bit range.
+SPECKLE_FOREGROUND = 0.1
+SPECKLE_BACKGROUND = 0.9
 PSF_SIGMA_PIXELS = 0.5
 PSF_SUPPORT_RADIUS_PIXELS = 4.0 * PSF_SIGMA_PIXELS
 SUB_SAMPLE = 8
@@ -86,6 +96,8 @@ def create_disk_shader(uvs: NDArray[np.float64], pitch: float) -> riley.SpeckleS
             coverage=SPECKLE_COVERAGE,
             jitter=radius * SPECKLE_RADIUS_JITTER_FRACTION,
             seed=SPECKLE_SEED,
+            foreground=SPECKLE_FOREGROUND,
+            background=SPECKLE_BACKGROUND,
         ),
     )
 
@@ -330,6 +342,8 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
             "coverage": SPECKLE_COVERAGE,
             "radius_jitter_object_units": radius * SPECKLE_RADIUS_JITTER_FRACTION,
             "seed": SPECKLE_SEED,
+            "foreground": SPECKLE_FOREGROUND,
+            "background": SPECKLE_BACKGROUND,
         },
         "psf": {
             "type": "gaussian",

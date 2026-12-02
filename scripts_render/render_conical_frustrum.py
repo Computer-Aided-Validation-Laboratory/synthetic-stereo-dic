@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Render the static conical frustum with five calibrated Riley cameras."""
 
 import argparse
@@ -30,7 +37,6 @@ from scipy.spatial.transform import Rotation
 
 DATA_DIR = ROOT / "data" / "conicalfrustrum"
 DEFAULT_CASE = "cf3d_r500-10_l4000_e200x256"
-FloatArray = NDArray[np.float64]
 
 
 def fit_end_hoops(
@@ -73,7 +79,7 @@ def fit_end_hoops(
 
 def create_frustum_cameras(
     pixels: tuple[int, int],
-    coords: FloatArray,
+    coords: NDArray[np.float64],
     geometry: dict,
     seam_degrees: float,
 ) -> tuple[riley.Camera, ...]:
@@ -125,7 +131,7 @@ def sample_face_on(
     camera: riley.Camera,
     geometry: dict,
     pitch: float,
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Intersect face-on pixel-centre rays with the exact finite lateral surface."""
     length = geometry["length"]
     large, small = geometry["large_radius"], geometry["small_radius"]
@@ -244,6 +250,8 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
             "radius_object_units": shader.params.radius,
             "coverage": shader.params.coverage,
             "radius_jitter_object_units": shader.params.jitter,
+            "foreground": shader.params.foreground,
+            "background": shader.params.background,
             "seed": shader.params.seed,
         },
         "psf": {

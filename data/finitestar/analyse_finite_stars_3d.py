@@ -1,3 +1,10 @@
+# --------------------------------------------------------------------------------------
+# Synthetic Stereo DIC Challenge
+#
+# Copyright (c) 2025-2026 Lloyd Fletcher
+# Licensed under the MIT License (see LICENSE file for details)
+# --------------------------------------------------------------------------------------
+
 """Measure Quad9 interpolation errors in generated finite-star datasets."""
 
 import argparse
@@ -16,10 +23,8 @@ MAX_ABS_RESIDUAL_PIXELS = 0.001
 INTERPOLATION_BLOCK_ROWS = 64
 PLOT_DPI = 200
 
-FloatArray = NDArray[np.float64]
 
-
-def evaluate_quadratic_basis(natural: FloatArray) -> FloatArray:
+def evaluate_quadratic_basis(natural: NDArray[np.float64]) -> NDArray[np.float64]:
     """Evaluate 1D Lagrange basis functions at nodes -1, +1 and 0."""
     return np.stack(
         (
@@ -32,9 +37,9 @@ def evaluate_quadratic_basis(natural: FloatArray) -> FloatArray:
 
 
 def locate_samples(
-    vertices: FloatArray,
-    samples: FloatArray,
-) -> tuple[NDArray[np.intp], FloatArray, NDArray[np.bool_]]:
+    vertices: NDArray[np.float64],
+    samples: NDArray[np.float64],
+) -> tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.bool_]]:
     """Locate axis samples in the reference elements and recover natural coordinates."""
     indices = np.searchsorted(vertices, samples, side="right") - 1
     mapped = (samples >= vertices[0]) & (samples <= vertices[-1])
@@ -49,9 +54,9 @@ def interpolate(
     folder: Path,
     nx: int,
     ny: int,
-    x: FloatArray,
-    y: FloatArray,
-) -> tuple[FloatArray, int]:
+    x: NDArray[np.float64],
+    y: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], int]:
     """Interpolate two-frame nodal fields on the ROI grid using the final frame.
 
     The output has axes (component, evaluation row, evaluation column).
@@ -152,8 +157,8 @@ def interpolate(
 def save_maps(
     output: Path,
     title: str,
-    values: FloatArray,
-    extent: FloatArray,
+    values: NDArray[np.float64],
+    extent: NDArray[np.float64],
     limit: float,
 ) -> None:
     """Save three displacement maps on the same symmetric pixel colour scale."""
@@ -180,8 +185,8 @@ def save_maps(
 def save_centreline_residual(
     output: Path,
     title: str,
-    x: FloatArray,
-    residual: FloatArray,
+    x: NDArray[np.float64],
+    residual: NDArray[np.float64],
 ) -> None:
     """Plot signed FE interpolation residuals on the horizontal centreline."""
     fig, axes = plt.subplots(3, 1, figsize=(13, 7), layout="constrained", sharex=True)
@@ -198,7 +203,7 @@ def save_centreline_residual(
     plt.close(fig)
 
 
-def summarise_residual(values: FloatArray) -> dict[str, float | bool]:
+def summarise_residual(values: NDArray[np.float64]) -> dict[str, float | bool]:
     """Summarise signed interpolation errors in equivalent pixels."""
     max_abs = float(np.max(np.abs(values)))
     return {
