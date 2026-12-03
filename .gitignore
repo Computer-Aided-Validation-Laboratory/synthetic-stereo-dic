@@ -19,8 +19,8 @@ examples/
 *.pdf
 
 # Exceptions
-!caltargets/*.pdf
-!caltargets/*.svg
+!targets_cal/*.pdf
+!targets_cal/*.svg
 
 #-----------------------------------------------------------------------------
 # Byte-compiled / optimized / DLL files
