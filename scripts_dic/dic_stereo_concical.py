@@ -20,8 +20,8 @@ from finite_star_dic_common import (
     METRES_TO_MM,
     OUT_DIR,
     SYMMETRIC_PAIR,
+    load_acquisition,
     rotate_image,
-    stereo_acquisition,
     world_rays,
 )
 from numpy.typing import NDArray
@@ -34,7 +34,7 @@ STEREO_PAIR = "left"
 SUBSET_SIZE = 21
 SUBSET_STEP = 1
 SHAPE_FUNCTION = "QUAD"
-THREADS = 4
+THREADS = 12
 SEED_FRACTION_XY = (0.5, 0.5)  # Fractions in the original face-on image.
 TEMPORAL_SEARCH_PIXELS = 32
 EPIPOLAR_SEARCH_PIXELS = 180
@@ -271,8 +271,8 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
         )
     matplotlib.use("Agg")
     folder = OUT_DIR / case_tag
-    acquisition = json.loads((folder / "acquisition.json").read_text())
-    acquisition, secondary_label = stereo_acquisition(folder, acquisition, pair)
+    render, acquisition = load_acquisition(folder, pair)
+    secondary_label = acquisition["cameras"][1]["label"]
     geometry_meta = json.loads(
         (
             OUT_DIR.parent / "data" / "conicalfrustrum" / case_tag / "metadata.json"
@@ -287,15 +287,15 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
         if camera["label"] == secondary_label
     )
     native = calib.loadtxt(
-        folder / acquisition["pyvale_calibration_files"][secondary_label]
+        render / acquisition["pyvale_calibration_files"][secondary_label]
     )
     calibration = calib.loadtxt(
-        folder / acquisition["pyvale_correlation_calibration_files"][secondary_label]
+        render / acquisition["pyvale_correlation_calibration_files"][secondary_label]
     )
     if pair == SYMMETRIC_PAIR:
         truth = intersect_frustum(face, native.cam0, geometry)
     else:
-        with np.load(folder / acquisition["face_on_hoops"]["map"]) as data:
+        with np.load(render / acquisition["face_on_hoops"]["map"]) as data:
             truth = predict_points(
                 data["radius_equivalent_pixels"],
                 data["axial_equivalent_pixels"],
@@ -310,7 +310,7 @@ def process(case_tag: str, pair: str, settings: StereoSettings) -> None:
         int(height * settings.seed_fraction[1]),
     ]
     paths = [
-        folder / acquisition["image_pattern"].format(camera=cam["index"], frame=0)
+        render / acquisition["image_pattern"].format(camera=cam["index"], frame=0)
         for cam in (face, secondary)
     ]
     rotated = pair in ROTATED_PAIRS

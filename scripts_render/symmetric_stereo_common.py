@@ -21,14 +21,13 @@ from render_finite_stars_3d import (
     THREADS,
     create_cameras,
     create_disk_shader,
-    save_calibrations,
+    render_pair,
 )
 from scipy.spatial.transform import Rotation
 
 # User-configurable constants.
 HALF_ANGLE_DEGREES = 10.0
-LABELS = ("left", "right")
-IMAGE_STEM = "symmetric_cam{camera}_frame{frame}"
+LABELS = ("camera0", "camera1")
 
 
 def render(dataset: Path, threads: int) -> None:
@@ -95,23 +94,7 @@ def render(dataset: Path, threads: int) -> None:
         riley.MeshShaderSet(mono=shader),
         disp=disp,
     )
-    output = OUTPUT_DIR / dataset.name
-    output.mkdir(parents=True, exist_ok=True)
-    print(f"Rendering symmetric pair for {dataset.name}", flush=True)
-    config = riley.RasterConfig(
-        parallel=threads,
-        save_strategy=riley.SaveStrategy.disk,
-        output_name_format=IMAGE_STEM,
-    )
-    riley.raster(mesh, cameras, config, out_dir=str(output))
-    # Both symmetric camera translations use the common 0.1 mm/equivalent-pixel scale.
-    calibration = save_calibrations(
-        output,
-        cameras,
-        pixel_pitch=meta["pixel_pitch"],
-        labels=LABELS,
-        setup="symmetric",
-    )
+    output = OUTPUT_DIR / dataset.name / "render_symmetric"
     acquisition = {
         "speckle": {
             "pattern": "disk",
@@ -123,26 +106,19 @@ def render(dataset: Path, threads: int) -> None:
             "background": shader.params.background,
         },
         "dataset": dataset.name,
-        "image_pattern": IMAGE_STEM + ".tiff",
         "stereo_angle_degrees": 2 * HALF_ANGLE_DEGREES,
         "off_axis_degrees": [-HALF_ANGLE_DEGREES, HALF_ANGLE_DEGREES],
-        **calibration,
-        "cameras": [
-            {
-                "index": index,
-                "label": label,
-                "pixels": camera.pixels_num,
-                "position": camera.pos_world,
-                "rotation_zyx_radians": camera.rot_world,
-                "focal_length": camera.focal_length,
-            }
-            for index, (label, camera) in enumerate(zip(LABELS, cameras))
-        ],
     }
-    (output / "acquisition_symmetric.json").write_text(
-        json.dumps(acquisition, indent=2) + "\n"
+    render_pair(
+        mesh,
+        output,
+        cameras,
+        LABELS,
+        acquisition,
+        pixel_pitch=meta["pixel_pitch"],
+        threads=threads,
+        setup="symmetric",
     )
-    print(f"Saved symmetric pair to {output}", flush=True)
 
 
 def run_cases(

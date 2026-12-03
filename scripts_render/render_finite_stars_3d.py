@@ -13,7 +13,6 @@ import json
 from dataclasses import replace
 from math import cos, radians, sin, tan
 from pathlib import Path
-from time import perf_counter
 
 import numpy as np
 import riley
@@ -202,7 +201,8 @@ def save_calibrations(
     pyvale_files = {}
     correlation_files = {}
     for label, camera in zip(labels[1:], metric_cameras[1:]):
-        filename = f"stereo_data_{setup}_{label}.csv"
+        pair_tag = setup if setup == "symmetric" else f"{setup}_{label}"
+        filename = f"stereo_data_{pair_tag}.csv"
         riley.save_stereo_pair(
             str(output),
             filename,
@@ -254,7 +254,7 @@ def save_calibrations(
             translation,
             Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
         )
-        pyvale_name = f"pyvale_calibration_{setup}_{label}.csv"
+        pyvale_name = f"pyvale_calibration_{pair_tag}.csv"
         calib.savetxt(native, output / pyvale_name)
         pyvale_files[label] = correlation_files[label] = pyvale_name
 
@@ -277,7 +277,7 @@ def save_calibrations(
                 ROTATE_CAMERA @ translation,
                 Rotation.from_matrix(relative).as_euler("xyz", degrees=True),
             )
-            pyvale_name = f"pyvale_calibration_{setup}_{label}_ccw90.csv"
+            pyvale_name = f"pyvale_calibration_{pair_tag}_ccw90.csv"
             calib.savetxt(correlation, output / pyvale_name)
             correlation_files[label] = pyvale_name
     return {
@@ -290,7 +290,81 @@ def save_calibrations(
     }
 
 
-def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
+def render_pair(
+    mesh: riley.Mesh,
+    output: Path,
+    cameras: tuple[riley.Camera, riley.Camera],
+    labels: tuple[str, str],
+    acquisition: dict,
+    *,
+    pixel_pitch: float,
+    threads: int,
+    setup: str,
+) -> None:
+    """Render an independent two-camera acquisition and save its calibration."""
+    output.mkdir(parents=True, exist_ok=True)
+    config = riley.RasterConfig(
+        parallel=threads,
+        save_strategy=riley.SaveStrategy.disk,
+        output_name_format="cam{camera}_frame{frame}",
+    )
+    print(f"Rendering {output.parent.name}/{output.name}", flush=True)
+    riley.raster(mesh, cameras, config, out_dir=str(output))
+    metadata = {
+        **acquisition,
+        **save_calibrations(
+            output, cameras, pixel_pitch=pixel_pitch, labels=labels, setup=setup
+        ),
+        "image_pattern": "cam{camera}_frame{frame}.tiff",
+        "cameras": [
+            {
+                "index": index,
+                "label": label,
+                "pixels": camera.pixels_num,
+                "position": camera.pos_world,
+                "rotation_zyx_radians": camera.rot_world,
+                "focal_length": camera.focal_length,
+            }
+            for index, (label, camera) in enumerate(zip(labels, cameras))
+        ],
+    }
+    (output / "acquisition.json").write_text(
+        json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def render_faceon_pairs(
+    mesh: riley.Mesh,
+    output: Path,
+    cameras: tuple[riley.Camera, ...],
+    acquisition: dict,
+    pairs: tuple[str, ...],
+    *,
+    pixel_pitch: float,
+    threads: int,
+) -> None:
+    """Render each requested face-on stereo pairing in a separate directory."""
+    for pair in pairs:
+        partner = cameras[CAMERA_LABELS.index(pair)]
+        render_pair(
+            mesh,
+            output / f"render_faceon_{pair}",
+            (cameras[0], partner),
+            ("face_on", pair),
+            acquisition,
+            pixel_pitch=pixel_pitch,
+            threads=threads,
+            setup="face_on",
+        )
+
+
+def render_dataset(
+    dataset: Path,
+    output: Path,
+    *,
+    threads: int,
+    pairs: tuple[str, ...] = CAMERA_LABELS[1:],
+) -> None:
     """Render both displacement frames and export four face-on stereo setups."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
     pixels = tuple(metadata["roi_pixels"])
@@ -319,22 +393,10 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
         disp=disp,
     )
     cameras = create_cameras(bounds, pixels)
-    config = riley.RasterConfig(
-        parallel=threads,
-        save_strategy=riley.SaveStrategy.disk,
-        output_name_format="cam{camera}_frame{frame}",
-    )
-    output.mkdir(parents=True, exist_ok=True)
-    start = perf_counter()
-    print(f"Rendering {dataset.name}", flush=True)
-    riley.raster(mesh, cameras, config, out_dir=str(output))
-
     acquisition = {
         "dataset": dataset.name,
-        "image_pattern": "cam{camera}_frame{frame}.tiff",
         "frames": {"0": "reference", "1": "deformed"},
         "stereo_angle_degrees": STEREO_ANGLE_DEGREES,
-        **save_calibrations(output, cameras, pixel_pitch=pitch),
         "speckle": {
             "pattern": "disk",
             "face_on_diameter_pixels": SPECKLE_DIAMETER_PIXELS,
@@ -351,28 +413,17 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
             "support_radius_pixels": PSF_SUPPORT_RADIUS_PIXELS,
         },
         "sub_samples_per_axis": SUB_SAMPLE,
-        "cameras": [
-            {
-                "index": index,
-                "label": label,
-                "pixels": camera.pixels_num,
-                "position": camera.pos_world,
-                "rotation_zyx_radians": camera.rot_world,
-                "focal_length": camera.focal_length,
-            }
-            for index, (label, camera) in enumerate(zip(CAMERA_LABELS, cameras))
-        ],
     }
-    (output / "acquisition.json").write_text(
-        json.dumps(acquisition, indent=2) + "\n", encoding="utf-8"
+    render_faceon_pairs(
+        mesh, output, cameras, acquisition, pairs, pixel_pitch=pitch, threads=threads
     )
-    print(f"Saved {output} in {perf_counter() - start:.1f} s", flush=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tags", nargs="*", metavar="CASE", help="dataset folder tags")
     parser.add_argument("--threads", type=int, default=THREADS)
+    parser.add_argument("--pair", action="append", choices=CAMERA_LABELS[1:])
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
@@ -388,7 +439,12 @@ def main() -> None:
     if missing:
         parser.error(f"unknown dataset tags: {', '.join(missing)}")
     for tag in dict.fromkeys(tags):
-        render_dataset(datasets[tag], OUTPUT_DIR / tag, threads=args.threads)
+        render_dataset(
+            datasets[tag],
+            OUTPUT_DIR / tag,
+            threads=args.threads,
+            pairs=tuple(dict.fromkeys(args.pair or CAMERA_LABELS[1:])),
+        )
 
 
 if __name__ == "__main__":

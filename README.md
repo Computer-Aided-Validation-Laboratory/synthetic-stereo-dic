@@ -21,9 +21,10 @@ python scripts_render/render_finite_stars_3d.py
 ```
 
 The generator writes each dataset to `data/finitestar/CASE/`. By default, the
-renderer processes every generated case and writes images and stereo calibration
-files to `out/CASE/`. To render a subset, pass one or more case folder names to
-the renderer.
+renderer processes every generated case. Each stereo pairing has its own
+directory under `out/CASE/`, such as `render_faceon_left/`. Camera 0 is the
+face-on view and camera 1 is the partner named in the directory. Pass case tags
+to select datasets, or use `--pair left` to render just one pairing.
 
 Run the four face-on stereo pairings with
 `python scripts_dic/dic_stereo_all_finite_star_3d.py`. For the symmetric pair,
@@ -35,7 +36,8 @@ python scripts_dic/dic_stereo_symmetric_finite_star_3d.py
 ```
 
 The symmetric cameras are each 10° off-axis. Their images and calibration files
-go beside the original renders in `out/CASE/`. Each finite-star batch command
+go to `out/CASE/render_symmetric/` and are indexed as camera 0 and camera 1.
+Each finite-star batch command
 accepts one or more case tags and defaults to all cases available for that setup.
 
 ## Run the conical frustum benchmark
@@ -59,8 +61,9 @@ subset and a 1 px step. To run one face-on pair, set `CASE_TAG`,
 `STEREO_PAIR`, and `SHAPE_FUNCTION` at the top of
 `scripts_dic/dic_stereo_concical.py`, then run that script.
 
-The mesh inputs go to `data/conicalfrustrum/CASE/`. Images, calibration files,
-and DIC results go to `out/CASE/`. The radius plot and band statistics are in
+The mesh inputs go to `data/conicalfrustrum/CASE/`. Each stereo render has its
+own `render_faceon_*` or `render_symmetric` directory under `out/CASE/`. DIC
+results go to the `dic_*` directories there. The radius plot and band statistics are in
 `out/CASE/dic_radius_subset21_step1_affine_vs_quad/`.
 
 For optional PyVista mesh and wrapped-texture previews, provide

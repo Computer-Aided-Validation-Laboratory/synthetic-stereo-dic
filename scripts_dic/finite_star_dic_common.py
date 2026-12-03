@@ -24,12 +24,11 @@ DATA_DIR = ROOT / "data" / "finitestar"
 OUT_DIR = ROOT / "out"
 PAIRS = ("left", "right", "above", "below")
 SYMMETRIC_PAIR = "symmetric"
-SYMMETRIC_ACQUISITION = "acquisition_symmetric.json"
 ALL_PAIRS = (*PAIRS, SYMMETRIC_PAIR)
 ROI_BORDER = 50
 SUBSET_SIZE = 17
 MAP_STEP = 1
-THREADS = 4
+THREADS = 12
 TEMPORAL_SEARCH = 10
 STEREO_SEARCH = 200
 EPIPOLAR_SEARCH = 400
@@ -39,14 +38,13 @@ AXIS_FLIP = np.array([1.0, -1.0, -1.0])
 ROTATE_CAMERA = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, 1]])
 
 
-def load_case(tag: str) -> tuple[Path, dict, dict]:
+def load_case(tag: str) -> tuple[Path, dict]:
     """Find rendered images and their ground-truth metadata."""
     if not tag.startswith("fs3d_") or Path(tag).name != tag:
         raise ValueError(f"Invalid finite-star case tag {tag!r}")
     folder = OUT_DIR / tag
     metadata = json.loads((DATA_DIR / tag / "metadata.json").read_text())
-    acquisition = json.loads((folder / "acquisition.json").read_text())
-    return folder, metadata, acquisition
+    return folder, metadata
 
 
 def add_options(parser: argparse.ArgumentParser) -> None:
@@ -55,9 +53,7 @@ def add_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--threads", type=int, default=THREADS)
 
 
-def run_stereo_cases(
-    description: str, pairs: tuple[str, ...], *, acquisition_file: str
-) -> None:
+def run_stereo_cases(description: str, pairs: tuple[str, ...]) -> None:
     """Run a finite-star stereo workflow for one or more rendered cases."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
@@ -69,7 +65,12 @@ def run_stereo_cases(
     add_options(parser)
     args = parser.parse_args()
     rendered = sorted(
-        path.parent.name for path in OUT_DIR.glob(f"fs3d_*/{acquisition_file}")
+        folder.name
+        for folder in OUT_DIR.glob("fs3d_*")
+        if all(
+            (render_directory(folder, pair) / "acquisition.json").is_file()
+            for pair in pairs
+        )
     )
     tags = args.tags or rendered
     if not tags:
@@ -88,19 +89,29 @@ def rotate_image(path: Path) -> NDArray[np.uint8]:
         return np.ascontiguousarray(np.rot90(np.asarray(image)))
 
 
-def stereo_acquisition(folder: Path, acquisition: dict, pair: str) -> tuple[dict, str]:
-    """Select the image and calibration metadata for a stereo pair."""
-    if pair == SYMMETRIC_PAIR:
-        path = folder / SYMMETRIC_ACQUISITION
-        if not path.is_file():
-            renderer = (
-                "render_symmetric_finite_stars_3d.py"
-                if folder.name.startswith("fs3d_")
-                else "render_symmetric_conical_frustum.py"
-            )
-            raise FileNotFoundError(f"Run scripts_render/{renderer} for {folder.name}")
-        return json.loads(path.read_text()), "right"
-    return acquisition, pair
+def render_directory(folder: Path, pair: str) -> Path:
+    name = "render_symmetric" if pair == SYMMETRIC_PAIR else f"render_faceon_{pair}"
+    return folder / name
+
+
+def load_acquisition(folder: Path, pair: str | None) -> tuple[Path, dict]:
+    """Load the independent render folder for a stereo or monocular analysis."""
+    if pair is None:
+        # Each face-on pairing renders the same reference camera as camera 0.
+        render = next(
+            (
+                render_directory(folder, label)
+                for label in PAIRS
+                if (render_directory(folder, label) / "acquisition.json").is_file()
+            ),
+            render_directory(folder, PAIRS[0]),
+        )
+    else:
+        render = render_directory(folder, pair)
+    path = render / "acquisition.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing render acquisition at {path}")
+    return render, json.loads(path.read_text(encoding="utf-8"))
 
 
 def world_rays(
@@ -371,7 +382,8 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     if min(args.map_step, args.threads) < 1:
         raise ValueError("Map step and thread count must be positive")
     matplotlib.use("Agg")
-    folder, metadata, acquisition = load_case(tag)
+    folder, metadata = load_case(tag)
+    render, acquisition = load_acquisition(folder, pair)
     pixels = tuple(metadata["roi_pixels"])
     face_depth = next(
         cam["position"][2] for cam in acquisition["cameras"] if cam["index"] == 0
@@ -381,11 +393,11 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     symmetric = pair == SYMMETRIC_PAIR
     support = None
     if stereo:
-        acquisition, secondary_label = stereo_acquisition(folder, acquisition, pair)
+        secondary_label = acquisition["cameras"][1]["label"]
         calibration_files = acquisition.get("pyvale_correlation_calibration_files")
         if calibration_files is None:
             raise ValueError(f"Regenerate the renderer's OpenCV calibration for {tag}")
-        calibration_path = folder / calibration_files[secondary_label]
+        calibration_path = render / calibration_files[secondary_label]
         calibration = calib.loadtxt(calibration_path)
         camera_index = next(
             cam["index"]
@@ -422,7 +434,7 @@ def process(tag: str, args: argparse.Namespace, pair: str | None = None) -> None
     for line in (False, True):
         kind = "centreline" if line else "field"
         result = correlate(
-            folder,
+            render,
             output,
             pixels,
             args,

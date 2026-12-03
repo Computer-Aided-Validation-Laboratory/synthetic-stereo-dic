@@ -11,7 +11,7 @@ from finite_star_dic_common import PAIRS, run_stereo_cases
 
 
 def main() -> None:
-    run_stereo_cases(__doc__, PAIRS, acquisition_file="acquisition.json")
+    run_stereo_cases(__doc__, PAIRS)
 
 
 if __name__ == "__main__":

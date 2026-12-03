@@ -25,8 +25,8 @@ from finite_star_dic_common import (
     ALL_PAIRS,
     OUT_DIR,
     PAIRS,
-    SYMMETRIC_ACQUISITION,
     SYMMETRIC_PAIR,
+    render_directory,
 )
 from numpy.typing import NDArray
 
@@ -148,9 +148,7 @@ def save_plot(
                 x, series["lower"], series["upper"], color=color, alpha=0.20
             )
             axis.plot(x, series["median"], color=color, label=label, linewidth=1.6)
-        axis.set_title(
-            "Symmetric left + right" if pair == SYMMETRIC_PAIR else f"Face-on + {pair}"
-        )
+        axis.set_title("Symmetric" if pair == SYMMETRIC_PAIR else f"Face-on + {pair}")
         axis.grid(alpha=0.25)
         if index % 2 == 0:
             axis.set_ylabel("Recovered − analytical radius (equivalent px)")
@@ -185,7 +183,11 @@ def main() -> None:
     )
     taper = (large - small) / length
     profiles, summaries = [], {}
-    pairs = ALL_PAIRS if (folder / SYMMETRIC_ACQUISITION).is_file() else PAIRS
+    pairs = (
+        ALL_PAIRS
+        if (render_directory(folder, SYMMETRIC_PAIR) / "acquisition.json").is_file()
+        else PAIRS
+    )
     for pair in pairs:
         profile, summary = compare_pair(folder, pair, length, large, taper)
         profiles.append(profile)

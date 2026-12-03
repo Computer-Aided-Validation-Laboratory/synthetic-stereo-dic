@@ -30,7 +30,7 @@ from render_finite_stars_3d import (
     THREADS,
     create_disk_shader,
     create_render_camera,
-    save_calibrations,
+    render_faceon_pairs,
 )
 from scipy.optimize import brentq
 from scipy.spatial.transform import Rotation
@@ -169,7 +169,13 @@ def sample_face_on(
     return axial_points / pitch, (large - taper * axial_points) / pitch
 
 
-def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
+def render_dataset(
+    dataset: Path,
+    output: Path,
+    *,
+    threads: int,
+    pairs: tuple[str, ...] = CAMERA_LABELS[1:],
+) -> None:
     """Render one reference image per camera and write the matching calibrations."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
     geometry = metadata["geometry"]
@@ -215,15 +221,7 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
         riley.MeshShaderSet(mono=shader),
         disp=displacements,
     )
-    config = riley.RasterConfig(
-        parallel=threads,
-        save_strategy=riley.SaveStrategy.disk,
-        output_name_format="cam{camera}_frame{frame}",
-    )
     output.mkdir(parents=True, exist_ok=True)
-    print(f"Rendering {dataset.name} with Riley", flush=True)
-    riley.raster(mesh, cameras, config, out_dir=str(output))
-
     np.savez_compressed(
         output / "face_on_hoop_radius.npz",
         radius_equivalent_pixels=radius,
@@ -239,11 +237,8 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
     )
     acquisition = {
         "dataset": dataset.name,
-        "image_pattern": "cam{camera}_frame0.tiff",
         "frames": {"0": "reference"},
         "stereo_angle_degrees": STEREO_ANGLE_DEGREES,
-        # Export the same 0.1 mm/equivalent-pixel scale as the finite-star cases.
-        **save_calibrations(output, cameras, pixel_pitch=pitch),
         "speckle": {
             "pattern": "disk",
             "intrinsic_diameter_equivalent_pixels": SPECKLE_DIAMETER_PIXELS,
@@ -261,29 +256,16 @@ def render_dataset(dataset: Path, output: Path, *, threads: int) -> None:
         },
         "sub_samples_per_axis": cameras[0].sub_sample,
         "face_on_hoops": {
-            "map": "face_on_hoop_radius.npz",
-            "centreline": "face_on_centreline_hoops.csv",
+            "map": "../face_on_hoop_radius.npz",
+            "centreline": "../face_on_centreline_hoops.csv",
             "centreline_row_indices": rows,
             "index_convention": "zero-based image rows and columns at pixel centres",
             "map_layout": "[row, column], NaN where the ray misses the lateral surface",
         },
-        "cameras": [
-            {
-                "index": idx,
-                "label": label,
-                "pixels": camera.pixels_num,
-                "position": camera.pos_world,
-                "rotation_zyx_radians": camera.rot_world,
-                "focal_length": camera.focal_length,
-            }
-            for idx, (label, camera) in enumerate(zip(CAMERA_LABELS, cameras))
-        ],
     }
-    (output / "acquisition.json").write_text(
-        json.dumps(acquisition, indent=2) + "\n",
-        encoding="utf-8",
+    render_faceon_pairs(
+        mesh, output, cameras, acquisition, pairs, pixel_pitch=pitch, threads=threads
     )
-    print(f"Saved {output}", flush=True)
 
 
 def main() -> None:
@@ -292,6 +274,7 @@ def main() -> None:
         "tags", nargs="*", metavar="CASE", help=f"defaults to {DEFAULT_CASE}"
     )
     parser.add_argument("--threads", type=int, default=THREADS)
+    parser.add_argument("--pair", action="append", choices=CAMERA_LABELS[1:])
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
@@ -304,7 +287,12 @@ def main() -> None:
         ):
             parser.error(f"unknown frustum dataset {tag!r}")
     for tag in tags:
-        render_dataset(DATA_DIR / tag, OUTPUT_DIR / tag, threads=args.threads)
+        render_dataset(
+            DATA_DIR / tag,
+            OUTPUT_DIR / tag,
+            threads=args.threads,
+            pairs=tuple(dict.fromkeys(args.pair or CAMERA_LABELS[1:])),
+        )
 
 
 if __name__ == "__main__":

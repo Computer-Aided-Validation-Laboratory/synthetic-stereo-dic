@@ -8,14 +8,13 @@
 """Run symmetric stereo DIC for selected finite-star cases."""
 
 from finite_star_dic_common import (
-    SYMMETRIC_ACQUISITION,
     SYMMETRIC_PAIR,
     run_stereo_cases,
 )
 
 
 def main() -> None:
-    run_stereo_cases(__doc__, (SYMMETRIC_PAIR,), acquisition_file=SYMMETRIC_ACQUISITION)
+    run_stereo_cases(__doc__, (SYMMETRIC_PAIR,))
 
 
 if __name__ == "__main__":
