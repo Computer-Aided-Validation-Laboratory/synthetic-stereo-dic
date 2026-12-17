@@ -8,6 +8,7 @@ guides/
 out*/
 pyvale*/
 examples/
+data/fe_bespoke/*
 
 # Image/Simulation files
 *.tiff
@@ -21,6 +22,7 @@ examples/
 # Exceptions
 !targets_cal/*.pdf
 !targets_cal/*.svg
+!data/fe_bespoke/*.py
 
 #-----------------------------------------------------------------------------
 # Byte-compiled / optimized / DLL files
