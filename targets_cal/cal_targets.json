@@ -1,0 +1,15 @@
+{
+  "targets": [
+    {
+      "id": "correlated_solutions_inverted",
+      "maker": "Correlated Solutions",
+      "source": "correlatedsols_14-10-7mm-inverted.pdf",
+      "plate_size_mm": [98.0, 70.0],
+      "nominal_dot_pitch_mm": 7.0,
+      "grid_columns_rows": [14, 10],
+      "artwork_grid_origin_pt": [29.52349349, 29.70791873],
+      "artwork_dot_pitch_pt": [19.84253946, 19.84268473],
+      "page": 1
+    }
+  ]
+}

@@ -250,3 +250,7 @@ __marimo__/
 # Generated conical frustum benchmark datasets and analysis
 /data/conicalfrustrum/cf3d_*/
 /data/conicalfrustrum/vis/
+
+# Generated calibration assets
+/targets_cal/generated/
+/data/calplate/generated/

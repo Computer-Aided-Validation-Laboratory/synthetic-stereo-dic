@@ -73,3 +73,33 @@ For optional PyVista mesh and wrapped-texture previews, provide
 ```sh
 python data/conicalfrustrum/analyse_conical_frustrum.py
 ```
+
+## Render dot-target calibration sequences
+
+Generate the benchmark renders first. The calibration scripts reuse those
+camera poses and optics for the face-on left, face-on right, and symmetric
+stereo pairs.
+
+```sh
+python scripts_render/rend_caltarg_finite_stars_3d.py
+python scripts_render/rend_caltarg_symmetric_finite_stars_3d.py
+python scripts_render/rend_caltarg_conical_frustum.py
+python scripts_render/rend_caltarg_symmetric_conical_frustum.py
+```
+
+The defaults produce 60 poses per camera using the Correlated Solutions inverted
+dot target at 4 mm pitch. Frame 000 is the centred, zero-motion reference.
+The sampled poses span the shared stereo field of view, including visits to
+both horizontal edges. Set shared constants in `targets_cal/cal_target_setup.py`
+or pass `--pitch-mm`, `--oversampling`, or `--poses` to a renderer. Target artwork
+and its nominal dimensions are listed in `targets_cal/cal_targets.json`.
+
+The renderers generate the Quad4 and texture automatically. To generate those
+assets separately, run `python data/calplate/generate_cal_target_quad4.py` and
+`python targets_cal/generate_cal_target_textures.py`. The texture converter uses
+Poppler's `pdftoppm` for PDF pages and Inkscape to convert SVG artwork to PDF.
+Calibration images, metric displacements, and target metadata are saved under
+`out/fs3d_render_calibration_CALTAG_CASETAG/` for finite-star setups and
+`out/cf3d_render_calibration_CALTAG_CASETAG/` for the frustum. Cases with
+identical cameras share a calibration sequence. Each sequence's metadata lists
+the matching benchmark acquisitions.
