@@ -43,6 +43,7 @@ SUB_SAMPLE = 8
 THREADS = 8
 
 CAMERA_LABELS = ("face_on", "left", "right", "above", "below")
+FACEON_PAIRS = ("left", "right")
 METRES_TO_MM = 1000.0
 # One equivalent object pixel represents 0.1 mm. Keep mesh and raster poses in
 # benchmark units, then scale both camera centres and targets for metric exports.
@@ -363,7 +364,7 @@ def render_dataset(
     output: Path,
     *,
     threads: int,
-    pairs: tuple[str, ...] = CAMERA_LABELS[1:],
+    pairs: tuple[str, ...] = FACEON_PAIRS,
 ) -> None:
     """Render both displacement frames and export four face-on stereo setups."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
@@ -423,7 +424,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tags", nargs="*", metavar="CASE", help="dataset folder tags")
     parser.add_argument("--threads", type=int, default=THREADS)
-    parser.add_argument("--pair", action="append", choices=CAMERA_LABELS[1:])
+    parser.add_argument("--pair", action="append", choices=FACEON_PAIRS)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
@@ -443,7 +444,7 @@ def main() -> None:
             datasets[tag],
             OUTPUT_DIR / tag,
             threads=args.threads,
-            pairs=tuple(dict.fromkeys(args.pair or CAMERA_LABELS[1:])),
+            pairs=tuple(dict.fromkeys(args.pair or FACEON_PAIRS)),
         )
 
 

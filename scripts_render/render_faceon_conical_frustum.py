@@ -16,8 +16,9 @@ from pathlib import Path
 import numpy as np
 import riley
 from numpy.typing import NDArray
-from render_finite_stars_3d import (
+from render_faceon_finite_stars_3d import (
     CAMERA_LABELS,
+    FACEON_PAIRS,
     FOCAL_LENGTH,
     OFF_AXIS_MARGIN_PIXELS,
     OUTPUT_DIR,
@@ -174,7 +175,7 @@ def render_dataset(
     output: Path,
     *,
     threads: int,
-    pairs: tuple[str, ...] = CAMERA_LABELS[1:],
+    pairs: tuple[str, ...] = FACEON_PAIRS,
 ) -> None:
     """Render one reference image per camera and write the matching calibrations."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
@@ -274,7 +275,7 @@ def main() -> None:
         "tags", nargs="*", metavar="CASE", help=f"defaults to {DEFAULT_CASE}"
     )
     parser.add_argument("--threads", type=int, default=THREADS)
-    parser.add_argument("--pair", action="append", choices=CAMERA_LABELS[1:])
+    parser.add_argument("--pair", action="append", choices=FACEON_PAIRS)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
@@ -291,7 +292,7 @@ def main() -> None:
             DATA_DIR / tag,
             OUTPUT_DIR / tag,
             threads=args.threads,
-            pairs=tuple(dict.fromkeys(args.pair or CAMERA_LABELS[1:])),
+            pairs=tuple(dict.fromkeys(args.pair or FACEON_PAIRS)),
         )
 
 

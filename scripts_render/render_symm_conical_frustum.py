@@ -5,16 +5,16 @@
 # Licensed under the MIT License (see LICENSE file for details)
 # --------------------------------------------------------------------------------------
 
-"""Render calibration images for the face-on conical frustum stereo setup."""
+"""Render symmetric stereo images for the conical frustum benchmark."""
 
-from cal_target_render_common import run_cases
-from render_conical_frustrum import DEFAULT_CASE
+from render_faceon_conical_frustum import DATA_DIR, DEFAULT_CASE
+from symm_stereo_common import run_cases
 
 CASE_TAGS = (DEFAULT_CASE,)
 
 
 def main() -> None:
-    run_cases(__doc__, "cf3d", symmetric=False, defaults=CASE_TAGS)
+    run_cases(__doc__, DATA_DIR, "cf3d", defaults=CASE_TAGS)
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import riley
-from render_conical_frustrum import create_frustum_cameras
-from render_finite_stars_3d import (
+from render_faceon_conical_frustum import create_frustum_cameras
+from render_faceon_finite_stars_3d import (
     OFF_AXIS_MARGIN_PIXELS,
     OUTPUT_DIR,
     THREADS,

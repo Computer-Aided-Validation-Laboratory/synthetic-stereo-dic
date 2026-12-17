@@ -17,7 +17,7 @@ Generate the finite-star datasets, then render them with Riley.
 
 ```sh
 python data/finitestar/generate_finite_stars_3d.py
-python scripts_render/render_finite_stars_3d.py
+python scripts_render/render_faceon_finite_stars_3d.py
 ```
 
 The generator writes each dataset to `data/finitestar/CASE/`. By default, the
@@ -31,7 +31,7 @@ Run the four face-on stereo pairings with
 run these commands.
 
 ```sh
-python scripts_render/render_symmetric_finite_stars_3d.py
+python scripts_render/render_symm_finite_stars_3d.py
 python scripts_dic/dic_stereo_symmetric_finite_star_3d.py
 ```
 
@@ -48,9 +48,9 @@ radius residuals.
 
 ```sh
 python data/conicalfrustrum/generate_conical_frustrum.py
-python scripts_render/render_conical_frustrum.py
+python scripts_render/render_faceon_conical_frustum.py
 python scripts_dic/dic_stereo_all_conical.py
-python scripts_render/render_symmetric_conical_frustum.py
+python scripts_render/render_symm_conical_frustum.py
 python scripts_dic/dic_stereo_symmetric_conical.py
 python scripts_dic/plot_conical_radius_residual.py
 ```
@@ -81,10 +81,10 @@ camera poses and optics for the face-on left, face-on right, and symmetric
 stereo pairs.
 
 ```sh
-python scripts_render/rend_caltarg_finite_stars_3d.py
-python scripts_render/rend_caltarg_symmetric_finite_stars_3d.py
-python scripts_render/rend_caltarg_conical_frustum.py
-python scripts_render/rend_caltarg_symmetric_conical_frustum.py
+python scripts_render/render_caltarg_faceon_finite_stars_3d.py
+python scripts_render/render_caltarg_symm_finite_stars_3d.py
+python scripts_render/render_caltarg_faceon_conical_frustum.py
+python scripts_render/render_caltarg_symm_conical_frustum.py
 ```
 
 The defaults produce 60 poses per camera using the Correlated Solutions inverted

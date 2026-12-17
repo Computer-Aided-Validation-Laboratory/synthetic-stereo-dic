@@ -19,7 +19,10 @@ from pathlib import Path
 import numpy as np
 import riley
 from numpy.typing import NDArray
-from render_finite_stars_3d import create_render_camera, read_camera_csv
+from render_faceon_finite_stars_3d import (
+    create_render_camera,
+    read_camera_csv,
+)
 from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
