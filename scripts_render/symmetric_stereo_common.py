@@ -96,6 +96,11 @@ def render(dataset: Path, threads: int) -> None:
     )
     output = OUTPUT_DIR / dataset.name / "render_symmetric"
     acquisition = {
+        "psf": {
+            "type": "gaussian",
+            "sigma_pixels": cameras[0].psf_sigma_x,
+            "support_radius_pixels": cameras[0].psf_support_rad,
+        },
         "speckle": {
             "pattern": "disk",
             "radius_object_units": shader.params.radius,
