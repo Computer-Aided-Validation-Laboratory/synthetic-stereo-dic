@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import netCDF4
 import numpy as np
 import riley
 
@@ -13,7 +14,89 @@ def print_header(title: str) -> None:
     print(line)
 
 
-def summarise_exodus(exodus_path: Path) -> None:
+def read_global_vars(
+    exodus_path: Path,
+    var_names: tuple[str, ...],
+) -> dict[str, np.ndarray]:
+    with netCDF4.Dataset(exodus_path, mode="r") as dataset:
+        names_raw = np.ma.filled(dataset.variables["name_glo_var"][:], b"")
+        glo_names = [
+            row.tobytes().decode("utf-8", errors="replace").strip("\x00 ")
+            for row in names_raw
+        ]
+        glo_vals = np.asarray(
+            dataset.variables["vals_glo_var"][:], dtype=np.float64
+        )
+
+    name_to_idx = {name: idx for idx, name in enumerate(glo_names)}
+    out: dict[str, np.ndarray] = {}
+    for name in var_names:
+        if name not in name_to_idx:
+            raise KeyError(
+                f"Global variable '{name}' not found in {exodus_path.name}."
+            )
+        out[name] = np.ascontiguousarray(glo_vals[:, name_to_idx[name]])
+    return out
+
+
+def export_downsampled_npz(
+    sim: riley.ExodusSim,
+    exodus_path: Path,
+    out_path: Path,
+    downsample_factor: int = 10,
+) -> None:
+    assert sim.disp is not None
+    assert sim.time is not None
+
+    glo_vars = read_global_vars(exodus_path, ("load", "extension"))
+    block = sim.elem_blocks["connect1"]
+
+    total_frames = sim.time.shape[0]
+    target_frames = (total_frames - 1) // downsample_factor + 1
+    frame_idxs = riley.frames_evenly_spaced_idxs(total_frames, target_frames)
+
+    disp_x = np.ascontiguousarray(sim.disp[0][:, frame_idxs])
+    disp_y = np.ascontiguousarray(sim.disp[1][:, frame_idxs])
+    disp_z = np.ascontiguousarray(sim.disp[2][:, frame_idxs])
+    time_ds = np.ascontiguousarray(sim.time[frame_idxs])
+    load_ds = np.ascontiguousarray(glo_vars["load"][frame_idxs])
+    ext_ds = np.ascontiguousarray(glo_vars["extension"][frame_idxs])
+
+    np.savez_compressed(
+        out_path,
+        coords=sim.coords,
+        connect=block.connect,
+        elem_type=np.array(block.elem_type.value),
+        disp_x=disp_x,
+        disp_y=disp_y,
+        disp_z=disp_z,
+        time=time_ds,
+        load=load_ds,
+        extension=ext_ds,
+        frame_idxs=frame_idxs.astype(np.int64),
+    )
+
+    size_mb = out_path.stat().st_size / (1024 * 1024)
+    print_header(f"Exported Downsampled NPZ: {out_path.name}")
+    print(f"  Path:         {out_path}")
+    print(f"  File size:    {size_mb:.2f} MB")
+    print(f"  Frames:       {total_frames} -> {frame_idxs.size}")
+    print(f"  Frame range:  [{frame_idxs[0]}, {frame_idxs[-1]}]")
+    print(
+        f"  load:         {load_ds.shape}, "
+        f"[{load_ds.min():.4g}, {load_ds.max():.4g}]"
+    )
+    print(
+        f"  extension:    {ext_ds.shape}, "
+        f"[{ext_ds.min():.4g}, {ext_ds.max():.4g}]"
+    )
+
+
+def summarise_exodus(
+    exodus_path: Path,
+    out_npz_path: Path,
+    downsample_factor: int = 10,
+) -> None:
     disp_keys = ("displacement_x", "displacement_y", "displacement_z")
     sim: riley.ExodusSim = riley.load_exodus(
         exodus_path,
@@ -119,10 +202,19 @@ def summarise_exodus(exodus_path: Path) -> None:
             f"last=[{final_min: .4g}, {final_max: .4g}]"
         )
 
+    export_downsampled_npz(
+        sim,
+        exodus_path,
+        out_npz_path,
+        downsample_factor=downsample_factor,
+    )
+
 
 def main() -> None:
-    exodus_path = Path(__file__).resolve().parent / "O1_synthetic_surf.e"
-    summarise_exodus(exodus_path)
+    data_dir = Path(__file__).resolve().parent
+    exodus_path = data_dir / "O1_synthetic_surf.e"
+    out_npz_path = data_dir / "O1_synthetic_surf_ds10.npz"
+    summarise_exodus(exodus_path, out_npz_path, downsample_factor=10)
 
 
 if __name__ == "__main__":

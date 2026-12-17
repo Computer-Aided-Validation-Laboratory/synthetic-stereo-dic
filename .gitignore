@@ -23,6 +23,7 @@ data/fe_bespoke/*
 !targets_cal/*.pdf
 !targets_cal/*.svg
 !data/fe_bespoke/*.py
+!data/fe_bespoke/*.npz
 
 #-----------------------------------------------------------------------------
 # Byte-compiled / optimized / DLL files
