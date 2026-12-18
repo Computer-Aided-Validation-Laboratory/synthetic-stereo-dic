@@ -21,13 +21,18 @@ from targets_cal.cal_target_setup import (
     TARGET_PITCH_MM,
     describe_target,
     load_targets,
+    maker_tag,
     target_leaf,
 )
 
-OUTPUT_DIR = ROOT / "data" / "calplate" / "generated"
+OUTPUT_DIR = ROOT / "data" / "calplate"
 
 
-def generate(target: dict, pitch_mm: float) -> Path:
+def generate(
+    target: dict,
+    pitch_mm: float,
+    case_tag: str = "",
+) -> Path:
     metadata = describe_target(target, pitch_mm)
     half_width, half_height = np.asarray(metadata["plate_size_mm"]) / 2000
     coords = [
@@ -36,7 +41,11 @@ def generate(target: dict, pitch_mm: float) -> Path:
         [half_width, half_height, 0],
         [-half_width, half_height, 0],
     ]
-    output = OUTPUT_DIR / target_leaf(target, pitch_mm)
+    if case_tag:
+        folder_name = f"{case_tag}_caltarg_{maker_tag(target)}"
+    else:
+        folder_name = target_leaf(target, pitch_mm)
+    output = OUTPUT_DIR / folder_name
     output.mkdir(parents=True, exist_ok=True)
     np.savetxt(output / "coords.csv", coords, delimiter=",", fmt="%.17g")
     np.savetxt(output / "connect.csv", [[0, 1, 2, 3]], delimiter=",", fmt="%d")
@@ -53,9 +62,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tags", nargs="*")
     parser.add_argument("--pitch-mm", type=float, default=TARGET_PITCH_MM)
+    parser.add_argument("--case", type=str, default="")
     args = parser.parse_args()
     for target in load_targets(tuple(args.tags) or TARGET_IDS):
-        print(generate(target, args.pitch_mm))
+        print(generate(target, args.pitch_mm, case_tag=args.case))
 
 
 if __name__ == "__main__":

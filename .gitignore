@@ -256,4 +256,5 @@ __marimo__/
 
 # Generated calibration assets
 /targets_cal/generated/
-/data/calplate/generated/
+/data/calplate/*_pitch*mm/
+/data/calplate/*_caltarg_*/

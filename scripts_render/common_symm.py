@@ -14,13 +14,15 @@ from pathlib import Path
 
 import numpy as np
 import riley
-from render_faceon_conical_frustum import create_frustum_cameras
-from render_faceon_finite_stars_3d import (
+from render_cone_faceon import create_frustum_cameras
+from render_star_faceon import (
+    CAMERA_PIXELS,
     OFF_AXIS_MARGIN_PIXELS,
     OUTPUT_DIR,
     THREADS,
     create_cameras,
     create_disk_shader,
+    find_star_datasets,
     render_pair,
 )
 from scipy.spatial.transform import Rotation
@@ -30,10 +32,10 @@ HALF_ANGLE_DEGREES = 10.0
 LABELS = ("camera0", "camera1")
 
 
-def render(dataset: Path, threads: int) -> None:
+def render(dataset: Path, output: Path, threads: int) -> None:
     """Render both symmetric views using the original benchmark optics and UVs."""
     meta = json.loads((dataset / "metadata.json").read_text())
-    pixels = tuple(meta["roi_pixels"])
+    pixels = CAMERA_PIXELS
     coords = riley.load_csv(dataset / "coords.csv")
     uvs = riley.load_csv(dataset / "uvs.csv")
     connect = riley.load_csv(dataset / "connect.csv", dtype=np.int64)
@@ -94,7 +96,6 @@ def render(dataset: Path, threads: int) -> None:
         riley.MeshShaderSet(mono=shader),
         disp=disp,
     )
-    output = OUTPUT_DIR / dataset.name / "render_symmetric"
     acquisition = {
         "psf": {
             "type": "gaussian",
@@ -124,6 +125,9 @@ def render(dataset: Path, threads: int) -> None:
         threads=threads,
         setup="symmetric",
     )
+    (output / "metadata.json").write_text(
+        json.dumps(meta, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def run_cases(
@@ -134,14 +138,22 @@ def run_cases(
     parser.add_argument("tags", nargs="*", metavar="CASE")
     parser.add_argument("--threads", type=int, default=THREADS)
     args = parser.parse_args()
-    datasets = {
-        path.parent.name: path.parent
-        for path in sorted(data_dir.glob(f"{prefix}_*/metadata.json"))
-    }
+    if prefix == "star":
+        datasets = find_star_datasets()
+    else:
+        datasets = {
+            path.parent.name: path.parent
+            for path in sorted(data_dir.glob("cf3d_*/metadata.json"))
+        }
     tags = args.tags or defaults or tuple(datasets)
     if not tags:
         parser.error(f"no {prefix} datasets found in {data_dir}")
     if args.threads < 1 or any(tag not in datasets for tag in tags):
         parser.error(f"provide valid {prefix} case tags and a positive thread count")
     for tag in dict.fromkeys(tags):
-        render(datasets[tag], args.threads)
+        out_dir = (
+            OUTPUT_DIR / "star" / f"{tag}_symm"
+            if prefix == "star"
+            else OUTPUT_DIR / "cone" / "symm"
+        )
+        render(datasets[tag], out_dir, args.threads)

@@ -15,16 +15,29 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "targets_cal" / "cal_targets.json"
 TARGET_IDS = ("correlated_solutions_inverted",)
-TARGET_PITCH_MM = 4.0
-TARGET_IMAGE_HEIGHT_PX = 400
-TEXTURE_OVERSAMPLING = 4
+TARGET_PITCH_MM = 20.0
+TARGET_IMAGE_HEIGHT_PX = 2000
+TEXTURE_OVERSAMPLING = 2
 POSE_COUNT = 60
 POSE_SEED = 42
-FOV_FRACTION = (0.995, 0.96)
-TRANSLATION_LIMITS_MM = ((-250.0, 250.0), (-4.0, 4.0), (-35.0, 35.0))
+FOV_FRACTION = (1.0, 1.0)
+TRANSLATION_LIMITS_MM = ((-150.0, 150.0), (-150.0, 150.0), (-100.0, 100.0))
 ROTATION_LIMITS_DEG = ((-15.0, 15.0), (-15.0, 15.0), (-5.0, 5.0))
-FACEON_PAIRS = ("left", "right")
+FACEON_PAIRS = ("left",)
 THREADS = 8
+
+MAKER_SHORT_NAMES = {
+    "correlated solutions": "corrsol",
+    "gom": "gom",
+    "dantec": "dantec",
+}
+
+
+def maker_tag(target: dict) -> str:
+    maker_key = target["maker"].strip().lower()
+    if maker_key in MAKER_SHORT_NAMES:
+        return MAKER_SHORT_NAMES[maker_key]
+    return "".join(ch if ch.isalnum() else "_" for ch in maker_key).strip("_")
 
 
 def load_targets(tags: tuple[str, ...]) -> list[dict]:

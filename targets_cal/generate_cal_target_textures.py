@@ -35,10 +35,15 @@ SOURCE_OVERSAMPLING = 2
 TEXTURE_DIR = ROOT / "targets_cal" / "generated"
 
 
-def rasterize(target: dict, pitch_mm: float, oversampling: int) -> Path:
+def rasterize(
+    target: dict,
+    pitch_mm: float,
+    oversampling: int,
+    image_height_px: int = TARGET_IMAGE_HEIGHT_PX,
+) -> Path:
     info = describe_target(target, pitch_mm)
     width, height = info["plate_size_mm"]
-    intervals_y = TARGET_IMAGE_HEIGHT_PX * oversampling
+    intervals_y = image_height_px * oversampling
     intervals_x = ceil(intervals_y * width / height)
     x0, y0, x1, y1 = info["crop_xyxy_pt"]
     dpi = ceil(

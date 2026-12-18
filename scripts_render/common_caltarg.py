@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import riley
 from numpy.typing import NDArray
-from render_faceon_finite_stars_3d import (
+from render_star_faceon import (
     create_render_camera,
     read_camera_csv,
 )
@@ -40,6 +40,7 @@ from targets_cal.cal_target_setup import (
     THREADS,
     TRANSLATION_LIMITS_MM,
     load_targets,
+    maker_tag,
 )
 from targets_cal.generate_cal_target_textures import rasterize
 
@@ -104,109 +105,102 @@ def sample_poses(
     centre: NDArray[np.float64],
     count: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], float]:
-    """Generate stratified poses spanning the shared stereo field of view."""
+    """Generate stratified Latin hypercube poses spanning all 4 FOV edges."""
     orientation = (
         Rotation.from_euler("ZYX", [camera.rot_world for camera in cameras])
         .mean()
         .as_matrix()
     )
     reference = corners @ orientation.T + centre
-    for camera in cameras:
-        pixels = np.asarray(camera.pixels_num)
-        if np.any(
-            np.abs(project(camera, reference) - pixels / 2)
-            > pixels * np.asarray(FOV_FRACTION) / 2
-        ):
-            raise ValueError(
-                "The reference plate exceeds the stereo FOV. Reduce TARGET_PITCH_MM."
-            )
-    direction = orientation[:, 0]
-    left_limit, right_limit = np.asarray(TRANSLATION_LIMITS_MM[0]) / 1000
+    dir_x = orientation[:, 0]
+    dir_y = orientation[:, 1]
 
-    def visible(points):
+    def visible(points: NDArray[np.float64]) -> NDArray[np.bool_]:
         edge_x = points[1] - points[0]
         edge_y = points[3] - points[0]
         normal = np.cross(edge_x, edge_y)
         valid = np.ones(points.shape[1], dtype=bool)
         for camera in cameras:
             pixels = np.asarray(camera.pixels_num)
-            extent = np.abs(project(camera, points) - pixels / 2)
+            extent = np.abs(project(camera, points) - pixels / 2.0)
             facing = np.sum(normal * (camera.pos_world - points[0]), axis=-1)
             valid &= np.all(
-                extent <= pixels * np.asarray(FOV_FRACTION) / 2, axis=(0, 2)
+                extent <= pixels * np.asarray(FOV_FRACTION) / 2.0,
+                axis=(0, 2),
             )
-            valid &= facing > 0
+            valid &= facing > 0.0
         return valid
 
-    # Keep each pose's tilt and depth while finding its horizontal travel in both
-    # cameras. Only contract the other five motion ranges when needed.
-    for factor in 0.85 ** np.arange(20):
+    def find_bounds(
+        pts: NDArray[np.float64],
+        direction: NDArray[np.float64],
+        max_dist: float = 0.6,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        bounds: list[NDArray[np.float64]] = []
+        for sign in (-1.0, 1.0):
+            inside = np.zeros(count)
+            outside = np.full(count, sign * max_dist)
+            for _ in range(28):
+                trial = 0.5 * (inside + outside)
+                fits = visible(pts + trial[None, :, None] * direction)
+                inside = np.where(fits, trial, inside)
+                outside = np.where(fits, outside, trial)
+            bounds.append(inside)
+        return bounds[0], bounds[1]
+
+    if not bool(visible(reference[:, None])[0]):
+        raise ValueError(
+            "The reference plate exceeds the stereo FOV. "
+            "Reduce TARGET_PITCH_MM."
+        )
+
+    x_lim = tuple(val / 1000.0 for val in TRANSLATION_LIMITS_MM[0])
+    y_lim = tuple(val / 1000.0 for val in TRANSLATION_LIMITS_MM[1])
+    z_lim_mm = TRANSLATION_LIMITS_MM[2]
+
+    for factor in 0.9 ** np.arange(20):
+        z_lim = tuple(val * factor / 1000.0 for val in z_lim_mm)
+        rot_limits = tuple(
+            tuple(val * factor for val in axis_lim)
+            for axis_lim in ROTATION_LIMITS_DEG
+        )
         local_disp = riley.caltarget_motion_from_limits(
             corners,
             count,
             limits=riley.CalTargetMotionLimits(
-                translation=((left_limit, right_limit),)
-                + tuple(
-                    tuple(value * factor / 1000 for value in limits)
-                    for limits in TRANSLATION_LIMITS_MM[1:]
-                ),
-                rotation_deg=tuple(
-                    tuple(value * factor for value in limits)
-                    for limits in ROTATION_LIMITS_DEG
-                ),
+                translation=(x_lim, y_lim, z_lim),
+                rotation_deg=rot_limits,
             ),
             sampling=riley.ECalTargetMotionSampling.HYPERCUBE,
             include_reference_frame=True,
             seed=POSE_SEED,
         )
         local = np.stack(local_disp, axis=-1)
-        # The plate is centred on its local origin, so mean nodal motion
-        # gives the rigid translation independently of the sampled rotations.
         sampled_x = local[..., 0].mean(axis=0)
+        sampled_y = local[..., 1].mean(axis=0)
         local[..., 0] -= sampled_x
+        local[..., 1] -= sampled_y
         world_disp = local @ orientation.T
-        world_disp[:, 0] = 0
+        world_disp[:, 0] = 0.0
         points = reference[:, None] + world_disp
         if not np.all(visible(points)):
             continue
 
-        bounds = []
-        for limit in (left_limit, right_limit):
-            inside = np.zeros(count)
-            outside = np.full(count, limit)
-            for _ in range(24):
-                trial = (inside + outside) / 2
-                fits = visible(points + trial[None, :, None] * direction)
-                inside = np.where(fits, trial, inside)
-                outside = np.where(fits, outside, trial)
-            bounds.append(inside)
+        y_lo, y_hi = find_bounds(points, dir_y)
+        frac_y = (sampled_y - y_lim[0]) / (y_lim[1] - y_lim[0])
+        travel_y = y_lo + frac_y * (y_hi - y_lo)
+        travel_y[0] = 0.0
+        points_y = points + travel_y[None, :, None] * dir_y
 
-        left, right = bounds
-        fraction = (sampled_x - left_limit) / (right_limit - left_limit)
-        if count >= 3:
-            # Reserve edge visits for each camera where the pose count allows.
-            edge_cameras = cameras if count >= 5 else cameras[:1]
-            used = {0}
-            for camera in edge_cameras:
-                for bound, side in ((left, 0), (right, 1)):
-                    projected = project(
-                        camera, points + bound[None, :, None] * direction
-                    )
-                    x = projected[..., 0]
-                    margin = (
-                        x.min(axis=0)
-                        if side == 0
-                        else camera.pixels_num[0] - x.max(axis=0)
-                    )
-                    best = next(
-                        index for index in np.argsort(margin) if index not in used
-                    )
-                    fraction[best] = side
-                    used.add(best)
-        travel = left + fraction * (right - left)
-        travel[0] = 0
-        world_disp += travel[None, :, None] * direction
+        x_lo, x_hi = find_bounds(points_y, dir_x)
+        frac_x = (sampled_x - x_lim[0]) / (x_lim[1] - x_lim[0])
+        travel_x = x_lo + frac_x * (x_hi - x_lo)
+        travel_x[0] = 0.0
+
+        world_disp += travel_y[None, :, None] * dir_y
+        world_disp += travel_x[None, :, None] * dir_x
         return reference, world_disp, float(factor)
+
     raise RuntimeError("Could not fit the calibration poses in both cameras")
 
 
@@ -285,12 +279,11 @@ def render(
 
 
 def group_camera_setups(
-    available: dict[str, Path], layout: str
+    sources_by_tag: dict[str, Path],
 ) -> dict[str, list[Path]]:
-    """Group camera pairs by their complete reconstructed renderer configuration."""
+    """Group camera pairs by their complete reconstructed renderer config."""
     groups: dict[str, list[Path]] = {}
-    for folder in available.values():
-        source = folder / layout
+    for source in sources_by_tag.values():
         cameras, _ = load_cameras(source)
         configuration = json.dumps(
             [asdict(camera) for camera in cameras], sort_keys=True
@@ -313,38 +306,38 @@ def run_cases(
     args = parser.parse_args()
     if min(args.oversampling, args.poses, args.threads) < 1:
         parser.error("oversampling, poses and threads must be positive")
-    layouts = (
-        ("render_symmetric",)
-        if symmetric
-        else tuple(f"render_faceon_{p}" for p in FACEON_PAIRS)
-    )
-    available = {
-        folder.name: folder
-        for folder in sorted((ROOT / "out").glob(f"{prefix}_*"))
-        if all((folder / layout / "acquisition.json").is_file() for layout in layouts)
-    }
+    config_tag = "symm" if symmetric else "faceon"
+    case_root = ROOT / "out" / prefix
+    if prefix == "star":
+        suffix = f"_{config_tag}"
+        available = {
+            folder.name.removesuffix(suffix): folder
+            for folder in sorted(case_root.glob(f"*{suffix}"))
+            if (folder / "acquisition.json").is_file()
+        }
+    else:
+        src = case_root / config_tag
+        available = (
+            {"cone": src} if (src / "acquisition.json").is_file() else {}
+        )
     tags = args.tags or defaults or tuple(available)
     if not tags or any(tag not in available for tag in tags):
-        parser.error(f"no matching {prefix} benchmark renders for the requested cases")
-    selected = set(tags)
+        parser.error(
+            f"no matching {prefix} ({config_tag}) benchmark renders found"
+        )
+    selected_sources = {tag: available[tag] for tag in dict.fromkeys(tags)}
+    groups = group_camera_setups(selected_sources)
     setups = []
-    for layout in layouts:
-        groups = group_camera_setups(available, layout)
-        for digest, sources in groups.items():
-            if any(source.parent.name in selected for source in sources):
-                case_tag = layout.removeprefix("render_")
-                if len(groups) > 1:
-                    case_tag = f"{case_tag}_{digest[:12]}"
-                setups.append((case_tag, sources))
+    for digest, sources in groups.items():
+        case_tag = config_tag if len(groups) == 1 else f"{config_tag}_{digest[:8]}"
+        setups.append((case_tag, sources))
     targets = load_targets(tuple(args.target) if args.target else TARGET_IDS)
     for target in targets:
-        plate = generate(target, args.pitch_mm)
+        plate = generate(target, args.pitch_mm, case_tag=prefix)
         texture = rasterize(target, args.pitch_mm, args.oversampling)
-        maker_tag = re.sub(r"[^a-z0-9]+", "_", target["maker"].lower()).strip("_")
+        m_tag = maker_tag(target)
         for case_tag, sources in setups:
-            output = (
-                ROOT / "out" / f"{prefix}_render_calibration_{maker_tag}_{case_tag}"
-            )
+            output = case_root / f"caltarg_{m_tag}_{case_tag}"
             existing = output / "calibration_target.json"
             if (
                 existing.is_file()

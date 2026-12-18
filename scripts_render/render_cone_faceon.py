@@ -16,8 +16,9 @@ from pathlib import Path
 import numpy as np
 import riley
 from numpy.typing import NDArray
-from render_faceon_finite_stars_3d import (
+from render_star_faceon import (
     CAMERA_LABELS,
+    CAMERA_PIXELS,
     FACEON_PAIRS,
     FOCAL_LENGTH,
     OFF_AXIS_MARGIN_PIXELS,
@@ -37,7 +38,8 @@ from scipy.optimize import brentq
 from scipy.spatial.transform import Rotation
 
 DATA_DIR = ROOT / "data" / "conicalfrustrum"
-DEFAULT_CASE = "cf3d_r500-10_l4000_e200x256"
+CONE_OUTPUT_DIR = OUTPUT_DIR / "cone"
+DEFAULT_CASE = "cf3d_r500-5_l4000_e200x256"
 
 
 def fit_end_hoops(
@@ -180,7 +182,7 @@ def render_dataset(
     """Render one reference image per camera and write the matching calibrations."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
     geometry = metadata["geometry"]
-    pixels = tuple(metadata["roi_pixels"])
+    pixels = CAMERA_PIXELS
     pitch = metadata["pixel_pitch"]
     coords = riley.load_csv(dataset / "coords.csv")
     connect = riley.load_csv(dataset / "connect.csv", dtype=np.int64)
@@ -257,15 +259,22 @@ def render_dataset(
         },
         "sub_samples_per_axis": cameras[0].sub_sample,
         "face_on_hoops": {
-            "map": "../face_on_hoop_radius.npz",
-            "centreline": "../face_on_centreline_hoops.csv",
+            "map": "face_on_hoop_radius.npz",
+            "centreline": "face_on_centreline_hoops.csv",
             "centreline_row_indices": rows,
             "index_convention": "zero-based image rows and columns at pixel centres",
             "map_layout": "[row, column], NaN where the ray misses the lateral surface",
         },
     }
     render_faceon_pairs(
-        mesh, output, cameras, acquisition, pairs, pixel_pitch=pitch, threads=threads
+        mesh,
+        output,
+        cameras,
+        acquisition,
+        pairs,
+        pixel_pitch=pitch,
+        threads=threads,
+        dataset_metadata=metadata,
     )
 
 
@@ -290,7 +299,7 @@ def main() -> None:
     for tag in tags:
         render_dataset(
             DATA_DIR / tag,
-            OUTPUT_DIR / tag,
+            CONE_OUTPUT_DIR / "faceon",
             threads=args.threads,
             pairs=tuple(dict.fromkeys(args.pair or FACEON_PAIRS)),
         )

@@ -23,14 +23,23 @@ from scipy.spatial.transform import Rotation
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "finitestar"
 OUTPUT_DIR = ROOT / "out"
-CASE_TAGS: tuple[str, ...] = ()  # Empty selects all generated finite-star datasets.
+STAR_OUTPUT_DIR = OUTPUT_DIR / "star"
+CASE_TAGS: tuple[str, ...] = ("inphase",)
+PATTERN_SHORT_NAMES = {
+    "in_plane": "inplane",
+    "out_of_plane": "outofplane",
+    "combined_in_phase": "inphase",
+    "combined_antiphase": "antiphase",
+    "combined_quadrature": "quadrature",
+}
 
+CAMERA_PIXELS = (4000, 3001)
 STEREO_ANGLE_DEGREES = 20.0
-SENSOR_PITCH = (5e-6, 5e-6)
+SENSOR_PITCH = (3.45e-6, 3.45e-6)
 FOCAL_LENGTH = 0.05
 OFF_AXIS_MARGIN_PIXELS = 2.0
 
-SPECKLE_DIAMETER_PIXELS = 3.0  # Nominal diameter in the face-on reference image.
+SPECKLE_DIAMETER_PIXELS = 4.0  # Nominal diameter in the face-on reference image.
 SPECKLE_COVERAGE = 0.6
 SPECKLE_SEED = 42
 SPECKLE_RADIUS_JITTER_FRACTION = 0.0
@@ -43,7 +52,7 @@ SUB_SAMPLE = 8
 THREADS = 8
 
 CAMERA_LABELS = ("face_on", "left", "right", "above", "below")
-FACEON_PAIRS = ("left", "right")
+FACEON_PAIRS = ("left",)
 METRES_TO_MM = 1000.0
 # One equivalent object pixel represents 0.1 mm. Keep mesh and raster poses in
 # benchmark units, then scale both camera centres and targets for metric exports.
@@ -112,15 +121,11 @@ def create_cameras(
         ((xmin, ymin, 0.0), (xmax, ymin, 0.0), (xmin, ymax, 0.0), (xmax, ymax, 0.0))
     )
     target = riley.roi_cent_from_coords(corners)
-    face_position = riley.pos_frame_coords(
-        corners,
-        pixels,
-        SENSOR_PITCH,
-        FOCAL_LENGTH,
-        (0.0, 0.0, 0.0),
-        fov_scale=1.0,
-        target=target,
-    )
+    # Place xmin and xmax on the exact centres of the first and last X pixels.
+    half_world_x = 0.5 * (xmax - xmin)
+    fx = FOCAL_LENGTH / SENSOR_PITCH[0]
+    stand_off = half_world_x * fx / ((pixels[0] - 1) / 2.0)
+    face_position = (target[0], target[1], target[2] + stand_off)
     face = create_render_camera(pixels, face_position, (0.0, 0.0, 0.0), target)
 
     angle = radians(STEREO_ANGLE_DEGREES)
@@ -334,6 +339,16 @@ def render_pair(
     )
 
 
+def find_star_datasets() -> dict[str, Path]:
+    datasets: dict[str, Path] = {}
+    for meta_path in sorted(DATA_DIR.glob("fs3d_*/metadata.json")):
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        pattern = meta["pattern"]
+        short_name = PATTERN_SHORT_NAMES.get(pattern, pattern)
+        datasets[short_name] = meta_path.parent
+    return datasets
+
+
 def render_faceon_pairs(
     mesh: riley.Mesh,
     output: Path,
@@ -343,13 +358,15 @@ def render_faceon_pairs(
     *,
     pixel_pitch: float,
     threads: int,
+    dataset_metadata: dict | None = None,
 ) -> None:
-    """Render each requested face-on stereo pairing in a separate directory."""
+    """Render each requested face-on stereo pairing."""
     for pair in pairs:
         partner = cameras[CAMERA_LABELS.index(pair)]
+        pair_dir = output if len(pairs) == 1 else output / f"faceon_{pair}"
         render_pair(
             mesh,
-            output / f"render_faceon_{pair}",
+            pair_dir,
             (cameras[0], partner),
             ("face_on", pair),
             acquisition,
@@ -357,6 +374,11 @@ def render_faceon_pairs(
             threads=threads,
             setup="face_on",
         )
+        if dataset_metadata is not None:
+            (pair_dir / "metadata.json").write_text(
+                json.dumps(dataset_metadata, indent=2) + "\n",
+                encoding="utf-8",
+            )
 
 
 def render_dataset(
@@ -368,7 +390,7 @@ def render_dataset(
 ) -> None:
     """Render both displacement frames and export four face-on stereo setups."""
     metadata = json.loads((dataset / "metadata.json").read_text(encoding="utf-8"))
-    pixels = tuple(metadata["roi_pixels"])
+    pixels = CAMERA_PIXELS
     pitch = metadata["pixel_pitch"]
     bounds = np.asarray(metadata["roi_bounds"], dtype=np.float64)
     coords = riley.load_csv(dataset / "coords.csv")
@@ -416,23 +438,27 @@ def render_dataset(
         "sub_samples_per_axis": SUB_SAMPLE,
     }
     render_faceon_pairs(
-        mesh, output, cameras, acquisition, pairs, pixel_pitch=pitch, threads=threads
+        mesh,
+        output,
+        cameras,
+        acquisition,
+        pairs,
+        pixel_pitch=pitch,
+        threads=threads,
+        dataset_metadata=metadata,
     )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tags", nargs="*", metavar="CASE", help="dataset folder tags")
+    parser.add_argument("tags", nargs="*", metavar="CASE", help="star case names")
     parser.add_argument("--threads", type=int, default=THREADS)
     parser.add_argument("--pair", action="append", choices=FACEON_PAIRS)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive")
 
-    datasets = {
-        path.parent.name: path.parent
-        for path in sorted(DATA_DIR.glob("fs3d_*/metadata.json"))
-    }
+    datasets = find_star_datasets()
     tags = args.tags or CASE_TAGS or tuple(datasets)
     if not tags:
         parser.error(f"no finite-star datasets found in {DATA_DIR}")
@@ -442,7 +468,7 @@ def main() -> None:
     for tag in dict.fromkeys(tags):
         render_dataset(
             datasets[tag],
-            OUTPUT_DIR / tag,
+            STAR_OUTPUT_DIR / f"{tag}_faceon",
             threads=args.threads,
             pairs=tuple(dict.fromkeys(args.pair or FACEON_PAIRS)),
         )
