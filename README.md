@@ -1,11 +1,11 @@
 # Synthetic Stereo DIC Challenge
 
-Synthetic stereo DIC challenge analysis scripts
+Synthetic stereo DIC benchmark generators and Riley rendering scripts.
 
-## Generate and render the finite-star benchmarks
+## Setup
 
 From the repository root, create a Python 3.13 environment with `uv` and install
-the pinned dependencies.
+the pinned dependencies:
 
 ```sh
 uv venv --python 3.13
@@ -13,94 +13,89 @@ source .venv/bin/activate
 uv pip install -r requirements.txt
 ```
 
-Generate the finite-star datasets, then render them with Riley.
+- All render scripts default to 8 threads (`--threads 8`).
+- Calibration target renderers automatically generate Quad4 plate meshes under
+  `data/calplate/<case>_caltarg_<maker>/` and rasterized textures under
+  `targets_cal/generated/` (requires Poppler's `pdftoppm` for PDF artwork, and
+  Inkscape for SVG artwork).
+- Shared calibration target parameters live in `targets_cal/cal_target_setup.py`
+  and `targets_cal/cal_targets.json`.
+- `faceon` refers to the face-on (`cam0`) + 20° left (`cam1`) stereo pair;
+  `symm` refers to the symmetric ±10° stereo pair.
+
+## Star
+
+Structured Quad9 finite-star chirp (`4000 × 500` ROI, `λ = 10..300 px`),
+centred in a `4000 × 3001` (`3.45 µm`, `50 mm`) camera so row `1500` lies on
+peak displacement (`y = 0`), `λ = 10 px` on column `0`, and `λ = 300 px` on
+column `3999`. Uses `4.0 px` procedural disk speckles and a Gaussian PSF
+(`σ = 0.5 px`).
+
+By default `CASE_TAGS = ("inphase",)` in `scripts_render/render_star_faceon.py`
+selects which pattern(s) to render.
 
 ```sh
 python data/finitestar/generate_finite_stars_3d.py
 python scripts_render/render_star_faceon.py
-```
-
-The generator writes each dataset to `data/finitestar/CASE/`. By default, the
-renderer processes every generated case. Each stereo pairing has its own
-directory under `out/CASE/`, such as `render_faceon_left/`. Camera 0 is the
-face-on view and camera 1 is the partner named in the directory. Pass case tags
-to select datasets, or use `--pair left` to render just one pairing.
-
-Run the four face-on stereo pairings with
-`python scripts_dic/dic_stereo_all_finite_star_3d.py`. For the symmetric pair,
-run these commands.
-
-```sh
 python scripts_render/render_star_symm.py
-python scripts_dic/dic_stereo_symmetric_finite_star_3d.py
+python scripts_render/render_star_caltarg_faceon.py
+python scripts_render/render_star_caltarg_symm.py
 ```
 
-The symmetric cameras are each 10° off-axis. Their images and calibration files
-go to `out/CASE/render_symmetric/` and are indexed as camera 0 and camera 1.
-Each finite-star batch command
-accepts one or more case tags and defaults to all cases available for that setup.
+Outputs under `out/star/`:
+- `inphase_faceon/`, `inphase_symm/` — 8-bit TIFFs, stereo calibration CSVs,
+  `acquisition.json`, and full benchmark `metadata.json`.
+- `caltarg_corrsol_faceon/`, `caltarg_corrsol_symm/` — 60 Latin-hypercube poses
+  of the Correlated Solutions inverted `14 × 10` target at `20 mm` pitch.
 
-## Run the conical frustum benchmark
+## Cone
 
-From the repository root with the same environment active, generate the default
-200 × 256 Quad9 mesh, render the five camera views, run stereo DIC, and plot the
-radius residuals.
+Curved `200 × 256` Quad9 conical frustum (`R = 5..500 px`, `L = 4000 px`),
+centred in the `4000 × 3001` (`3.45 µm`, `50 mm`) camera with row `1500` on the
+cone axis and exact end-hoop radii (`5` and `500 px`) at columns `0` and `3999`.
+Uses `4.0 px` procedural disk speckles and a Gaussian PSF (`σ = 0.5 px`).
 
 ```sh
 python data/conicalfrustrum/generate_conical_frustrum.py
 python scripts_render/render_cone_faceon.py
-python scripts_dic/dic_stereo_all_conical.py
 python scripts_render/render_cone_symm.py
-python scripts_dic/dic_stereo_symmetric_conical.py
-python scripts_dic/plot_conical_radius_residual.py
-```
-
-The face-on stereo batch runs four pairings, and the symmetric script runs the
-left–right pair. Both use affine and quadratic shape functions with a 21 px
-subset and a 1 px step. To run one face-on pair, set `CASE_TAG`,
-`STEREO_PAIR`, and `SHAPE_FUNCTION` at the top of
-`scripts_dic/dic_stereo_concical.py`, then run that script.
-
-The mesh inputs go to `data/conicalfrustrum/CASE/`. Each stereo render has its
-own `render_faceon_*` or `render_symmetric` directory under `out/CASE/`. DIC
-results go to the `dic_*` directories there. The radius plot and band statistics are in
-`out/CASE/dic_radius_subset21_step1_affine_vs_quad/`.
-
-For optional PyVista mesh and wrapped-texture previews, provide
-`patterns/speckle_mono.bmp` and run the command below. The previews go to
-`data/conicalfrustrum/vis/`.
-
-```sh
-python data/conicalfrustrum/analyse_conical_frustrum.py
-```
-
-## Render dot-target calibration sequences
-
-Generate the benchmark renders first. The calibration scripts reuse those
-camera poses and optics for the face-on left, face-on right, and symmetric
-stereo pairs.
-
-```sh
-python scripts_render/render_star_caltarg_faceon.py
-python scripts_render/render_star_caltarg_symm.py
 python scripts_render/render_cone_caltarg_faceon.py
 python scripts_render/render_cone_caltarg_symm.py
+```
+
+Outputs under `out/cone/`:
+- `faceon/` — 8-bit TIFFs, stereo calibration CSVs, `face_on_hoop_radius.npz`,
+  `face_on_centreline_hoops.csv`, `acquisition.json`, and `metadata.json`.
+- `symm/` — 8-bit TIFFs, stereo calibration CSVs, `acquisition.json`, and
+  `metadata.json`.
+- `caltarg_corrsol_faceon/`, `caltarg_corrsol_symm/` — 60 Latin-hypercube poses
+  at `20 mm` pitch.
+
+## Bespoke
+
+Bespoke O1 tensile specimen from an implicit quasistatic Sierra/SM Adagio FE
+surface mesh (`quad4`, `9,045` nodes), downsampled 10× to 71 frames in
+`data/fe_bespoke/O1_synthetic_surf_ds10.npz` (`coords`, `connect`,
+`disp_{x,y,z}`, `time`, `load`, `extension`).
+
+Uses a `2464 × 2056` (5 MPx, `3.45 µm`, `50 mm`) `faceon` stereo pair framed so
+the final deformed specimen touches the top and bottom frame edges
+(`FOV_SCALE = 1.0`), with `4.0 px` procedural disk speckles and a Gaussian PSF
+(`σ = 0.5 px`). Displacement renders use the same face-on camera with no PSF.
+
+```sh
+# Optional: regenerate .npz from the local Sierra Exodus file
+python data/fe_bespoke/export_surf_npz.py
+
+python scripts_render/render_bespoke_speckle.py
+python scripts_render/render_bespoke_disp.py
 python scripts_render/render_bespoke_caltarg.py
 ```
 
-The defaults produce 60 poses per camera using the Correlated Solutions inverted
-dot target at 4 mm pitch. Frame 000 is the centred, zero-motion reference.
-The sampled poses span the shared stereo field of view, including visits to
-both horizontal edges. Set shared constants in `targets_cal/cal_target_setup.py`
-or pass `--pitch-mm`, `--oversampling`, or `--poses` to a renderer. Target artwork
-and its nominal dimensions are listed in `targets_cal/cal_targets.json`.
-
-The renderers generate the Quad4 and texture automatically. To generate those
-assets separately, run `python data/calplate/generate_cal_target_quad4.py` and
-`python targets_cal/generate_cal_target_textures.py`. The texture converter uses
-Poppler's `pdftoppm` for PDF pages and Inkscape to convert SVG artwork to PDF.
-Calibration images, metric displacements, and target metadata are saved under
-`out/fs3d_render_calibration_CALTAG_CASETAG/` for finite-star setups and
-`out/cf3d_render_calibration_CALTAG_CASETAG/` for the frustum. Cases with
-identical cameras share a calibration sequence. Each sequence's metadata lists
-the matching benchmark acquisitions.
+Outputs under `out/bespoke/`:
+- `speckle/` — 71 frames × 2 cameras (8-bit TIFFs), OpenGL/OpenCV stereo CSVs,
+  and `metadata.json`.
+- `disp/` — single face-on camera raw `float64` CSVs (`field{0,1,2}` =
+  `disp_{x,y,z}`), per-component globally scaled 8-bit TIFFs, `cam0_opencv.csv`,
+  and `metadata.json`.
+- `caltarg_corrsol_faceon/` — 100 Latin-hypercube poses at `8 mm` pitch.
